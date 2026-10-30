@@ -15,12 +15,14 @@ from .const import (
     CONF_MOTION_FLASH_HOLD_SECONDS,
     CONF_MOTION_SAMPLE_INTERVAL,
     CONF_MOTION_THRESHOLD,
+    CONF_RECORDING_DURATION_HOURS,
     CONF_RECORDING_PATH,
     CONF_RECORDING_RETENTION_HOURS,
     CONF_RECORDING_SEGMENT_SECONDS,
     DEFAULT_MOTION_FLASH_HOLD_SECONDS,
     DEFAULT_MOTION_SAMPLE_INTERVAL,
     DEFAULT_MOTION_THRESHOLD,
+    DEFAULT_RECORDING_DURATION_HOURS,
     DEFAULT_RECORDING_PATH,
     DEFAULT_RECORDING_RETENTION_HOURS,
     DEFAULT_RECORDING_SEGMENT_SECONDS,
@@ -28,10 +30,10 @@ from .const import (
     ENDPOINT_FLASH_OFF,
     ENDPOINT_FLASH_ON,
     ENDPOINT_STATUS,
-    ENDPOINT_STREAM,
     UPDATE_INTERVAL_SECONDS,
 )
 from .util import endpoint_url
+from .stream import LegacyCamStreamHub
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -43,6 +45,8 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
         self.ip = ip
         self.entry = entry
         self.session = async_get_clientsession(hass)
+        self.stream = LegacyCamStreamHub(hass, ip)
+        self.stream.set_state_callback(self._publish_stream_state)
 
         self.motion_detection_enabled = False
         self.motion_detected = False
@@ -54,6 +58,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
         self._recording_task = None
         self._retention_task = None
         self._recording_process = None
+        self._recording_started_at = None
         self._motion_flash_owned = False
         self._flash_until = 0
 
@@ -66,12 +71,20 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
 
     async def async_shutdown(self):
         await self.async_set_motion_detection_enabled(False)
-        await self.async_set_recording_enabled(False)
+        if self.recording_enabled:
+            await self._cancel_task("_recording_task")
+            await self._cancel_task("_retention_task")
+            await self._stop_recording_process()
+        await self.stream.async_stop()
+
+    async def async_start_stream(self):
+        await self.stream.async_start()
 
     async def async_options_updated(self):
         if self.recording_enabled:
-            await self.async_set_recording_enabled(False)
-            await self.async_set_recording_enabled(True)
+            await self._cancel_task("_recording_task")
+            await self._stop_recording_process()
+            self._recording_task = self.hass.loop.create_task(self._recording_loop())
 
     async def async_set_motion_detection_enabled(self, enabled):
         enabled = bool(enabled)
@@ -110,9 +123,11 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
                 self._publish_runtime_state()
                 return
 
+            self._recording_started_at = time.monotonic()
             self._recording_task = self.hass.loop.create_task(self._recording_loop())
             self._retention_task = self.hass.loop.create_task(self._retention_loop())
         else:
+            self._recording_started_at = None
             await self._cancel_task("_recording_task")
             await self._cancel_task("_retention_task")
             await self._stop_recording_process()
@@ -136,6 +151,8 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
                     "version": payload.get("version", ""),
                     "device": payload.get("device", ""),
                     "stream_clients": int(payload.get("stream_clients", 0)),
+                    "camera_running": bool(payload.get("camera_running", False)),
+                    "camera_producing_frames": bool(payload.get("camera_producing_frames", False)),
                 })
         except Exception as err:
             _LOGGER.debug("LegacyCam status update failed: %s", err)
@@ -149,6 +166,8 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
             "version": "",
             "device": "",
             "stream_clients": 0,
+            "camera_running": False,
+            "camera_producing_frames": False,
         }
 
     def _with_runtime_data(self, data):
@@ -160,54 +179,54 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
             "recording": self.recording_enabled,
             "recording_path": str(self.recording_path),
             "recording_error": self.recording_error,
+            "recording_duration_hours": self.recording_duration_hours,
+            "recording_elapsed_seconds": self.recording_elapsed_seconds,
+            "stream_connected": self.stream.connected,
+            "stream_frame_age": self.stream.frame_age,
         }
 
     def _publish_runtime_state(self):
         base = self.data or self._offline_data()
         self.async_set_updated_data(self._with_runtime_data(base))
 
+    def _publish_stream_state(self):
+        base = self.data or self._offline_data()
+        self.async_set_updated_data(self._with_runtime_data({
+            **base,
+            "online": bool(base.get("online")) or self.stream.connected,
+        }))
+
     async def _motion_loop(self):
         previous = None
-        buffer = bytearray()
         last_sample = 0
+        queue = self.stream.subscribe()
 
-        while self.motion_detection_enabled:
-            try:
-                async with self.session.get(
-                    endpoint_url(self.ip, ENDPOINT_STREAM),
-                    timeout=None,
-                ) as response:
-                    async for chunk in response.content.iter_chunked(4096):
-                        if not self.motion_detection_enabled:
-                            return
+        try:
+            while self.motion_detection_enabled:
+                frame = await queue.get()
+                now = time.monotonic()
+                if now - last_sample < self.motion_sample_interval:
+                    continue
 
-                        buffer.extend(chunk)
+                last_sample = now
+                signature = await self.hass.async_add_executor_job(
+                    _frame_signature,
+                    frame,
+                )
 
-                        for frame in self._extract_jpeg_frames(buffer):
-                            now = time.monotonic()
-                            if now - last_sample < self.motion_sample_interval:
-                                continue
+                if signature is None:
+                    continue
 
-                            last_sample = now
-                            signature = await self.hass.async_add_executor_job(
-                                _frame_signature,
-                                bytes(frame),
-                            )
+                if previous is not None:
+                    await self._handle_motion_score(
+                        _frame_difference(previous, signature)
+                    )
 
-                            if signature is None:
-                                continue
-
-                            if previous is not None:
-                                await self._handle_motion_score(
-                                    _frame_difference(previous, signature)
-                                )
-
-                            previous = signature
-            except asyncio.CancelledError:
-                raise
-            except Exception as err:
-                _LOGGER.debug("LegacyCam motion stream failed: %s", err)
-                await asyncio.sleep(5)
+                previous = signature
+        except asyncio.CancelledError:
+            raise
+        finally:
+            self.stream.unsubscribe(queue)
 
     async def _handle_motion_score(self, score):
         threshold = self.motion_threshold
@@ -235,29 +254,6 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
         if changed:
             self._publish_runtime_state()
 
-    @staticmethod
-    def _extract_jpeg_frames(buffer):
-        frames = []
-
-        while True:
-            start = buffer.find(b"\xff\xd8")
-            if start < 0:
-                if len(buffer) > 1024 * 1024:
-                    del buffer[:-2]
-                break
-
-            end = buffer.find(b"\xff\xd9", start + 2)
-            if end < 0:
-                if start > 0:
-                    del buffer[:start]
-                break
-
-            frame_end = end + 2
-            frames.append(bytes(buffer[start:frame_end]))
-            del buffer[:frame_end]
-
-        return frames
-
     async def _recording_loop(self):
         ffmpeg = shutil.which("ffmpeg")
 
@@ -268,6 +264,8 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
             return
 
         while self.recording_enabled:
+            process = None
+            queue = None
             try:
                 await self.hass.async_add_executor_job(self._ensure_recording_path)
                 await self.hass.async_add_executor_job(self._cleanup_old_recordings)
@@ -277,9 +275,15 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
                     ffmpeg,
                     "-hide_banner",
                     "-loglevel",
-                    "warning",
+                    "error",
+                    "-f",
+                    "image2pipe",
+                    "-vcodec",
+                    "mjpeg",
+                    "-framerate",
+                    "5",
                     "-i",
-                    endpoint_url(self.ip, ENDPOINT_STREAM),
+                    "pipe:0",
                     "-an",
                     "-c:v",
                     "libx264",
@@ -287,6 +291,8 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
                     "ultrafast",
                     "-pix_fmt",
                     "yuv420p",
+                    "-g",
+                    str(self.recording_segment_seconds * 5),
                     "-f",
                     "segment",
                     "-segment_time",
@@ -300,26 +306,70 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
 
                 self._recording_process = await asyncio.create_subprocess_exec(
                     *args,
+                    stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.DEVNULL,
                     stderr=asyncio.subprocess.DEVNULL,
                 )
+                process = self._recording_process
+                queue = self.stream.subscribe()
+                last_frame_at = 0
                 self.recording_error = ""
                 self._publish_runtime_state()
 
-                return_code = await self._recording_process.wait()
-                self._recording_process = None
+                while self.recording_enabled:
+                    if self.recording_duration_hours and self.recording_elapsed_seconds >= self.recording_duration_hours * 3600:
+                        self.recording_enabled = False
+                        break
 
-                if self.recording_enabled:
-                    self.recording_error = f"ffmpeg_exited_{return_code}"
-                    self._publish_runtime_state()
-                    await asyncio.sleep(5)
+                    if process.returncode is not None:
+                        raise RuntimeError(f"ffmpeg_exited_{process.returncode}")
+
+                    try:
+                        frame = await asyncio.wait_for(queue.get(), timeout=10)
+                    except asyncio.TimeoutError:
+                        continue
+
+                    now = time.monotonic()
+                    if now - last_frame_at < 0.2:
+                        continue
+                    last_frame_at = now
+                    process.stdin.write(frame)
+                    await asyncio.wait_for(process.stdin.drain(), timeout=10)
+
             except asyncio.CancelledError:
                 raise
             except Exception as err:
                 _LOGGER.warning("LegacyCam recording failed: %s", err)
-                self.recording_error = "recording_failed"
+                self.recording_error = str(err) or "recording_failed"
                 self._publish_runtime_state()
-                await asyncio.sleep(10)
+            finally:
+                if queue is not None:
+                    self.stream.unsubscribe(queue)
+                if process is not None:
+                    if process.stdin and not process.stdin.is_closing():
+                        process.stdin.close()
+                    if process.returncode is None:
+                        try:
+                            await asyncio.wait_for(process.wait(), timeout=8)
+                        except asyncio.TimeoutError:
+                            process.terminate()
+                            try:
+                                await asyncio.wait_for(process.wait(), timeout=3)
+                            except asyncio.TimeoutError:
+                                process.kill()
+                                await process.wait()
+                    if self._recording_process is process:
+                        self._recording_process = None
+
+            if not self.recording_enabled:
+                if self.recording_duration_hours and self.recording_elapsed_seconds >= self.recording_duration_hours * 3600:
+                    self.recording_error = ""
+                    self._recording_started_at = None
+                    await self._cancel_task("_retention_task")
+                self._publish_runtime_state()
+                return
+
+            await asyncio.sleep(5)
 
     async def _retention_loop(self):
         while self.recording_enabled:
@@ -391,6 +441,19 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
             CONF_RECORDING_SEGMENT_SECONDS,
             DEFAULT_RECORDING_SEGMENT_SECONDS,
         ))
+
+    @property
+    def recording_duration_hours(self):
+        return int(self.entry.options.get(
+            CONF_RECORDING_DURATION_HOURS,
+            DEFAULT_RECORDING_DURATION_HOURS,
+        ))
+
+    @property
+    def recording_elapsed_seconds(self):
+        if self._recording_started_at is None:
+            return 0
+        return max(0, int(time.monotonic() - self._recording_started_at))
 
     @property
     def recording_retention_hours(self):

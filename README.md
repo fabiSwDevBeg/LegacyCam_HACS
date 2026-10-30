@@ -66,6 +66,8 @@ Recording uses the local `ffmpeg` binary to save segmented MP4 files from the MJ
 
 Options:
 
+- Device IP: editable in the integration options; changing it reloads all entities and the stream hub.
+- Recording duration: default `0` (unlimited); positive values stop the recording after that many hours.
 - Fragment duration: `5` to `300` seconds, default `30`.
 - Retention: minimum `1` hour, default `2`. There is no hard upper limit in the options schema.
 - Recording path: default `www/legacycam`, resolved under Home Assistant's `/config` directory. In Docker this normally lives on the Home Assistant config volume; in Home Assistant OS/standalone it remains inside the persistent config directory. Absolute paths are accepted for advanced installs.
@@ -75,6 +77,8 @@ Generated files use this pattern:
 ```text
 legacycam_YYYYMMDD_HHMMSS.mp4
 ```
+
+Recording, motion detection, snapshots, and all camera cards consume frames from one shared Home Assistant connection to the iPhone. The iPhone stream reconnects automatically after a disconnect or when another client takes priority.
 
 ## Breaking Changes
 

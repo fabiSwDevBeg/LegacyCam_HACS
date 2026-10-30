@@ -3,10 +3,10 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
-    CONF_IP,
     CONF_NAME,
     DEFAULT_NAME,
     DEFAULT_TIMEOUT,
@@ -14,11 +14,11 @@ from .const import (
     ENDPOINT_FLASH_OFF,
     ENDPOINT_FLASH_ON,
 )
-from .util import device_info, endpoint_url
+from .util import configured_ip, device_info, endpoint_url
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback):
-    ip = entry.data[CONF_IP]
+    ip = configured_ip(entry)
     name = entry.data.get(CONF_NAME, DEFAULT_NAME)
     coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
 
@@ -108,7 +108,7 @@ class LegacyCamMotionDetectionSwitch(LegacyCamRuntimeSwitch):
         await self.coordinator.async_set_motion_detection_enabled(False)
 
 
-class LegacyCamRecordingSwitch(LegacyCamRuntimeSwitch):
+class LegacyCamRecordingSwitch(RestoreEntity, LegacyCamRuntimeSwitch):
 
     @property
     def name(self):
@@ -127,7 +127,15 @@ class LegacyCamRecordingSwitch(LegacyCamRuntimeSwitch):
         return {
             "path": (self.coordinator.data or {}).get("recording_path"),
             "error": (self.coordinator.data or {}).get("recording_error"),
+            "duration_hours": (self.coordinator.data or {}).get("recording_duration_hours"),
+            "elapsed_seconds": (self.coordinator.data or {}).get("recording_elapsed_seconds"),
         }
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        last_state = await self.async_get_last_state()
+        if last_state and last_state.state == "on":
+            await self.coordinator.async_set_recording_enabled(True)
 
     async def async_turn_on(self):
         await self.coordinator.async_set_recording_enabled(True)

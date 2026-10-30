@@ -10,6 +10,10 @@ def endpoint_url(ip: str, path: str, port: int = DEFAULT_PORT) -> str:
     return f"http://{ip}:{port}{path}"
 
 
+def configured_ip(entry) -> str:
+    return entry.options.get("ip", entry.data["ip"])
+
+
 async def test_camera(hass, ip: str) -> bool:
     url = endpoint_url(ip, ENDPOINT_PING)
 
