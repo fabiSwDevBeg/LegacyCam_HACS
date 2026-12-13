@@ -1,106 +1,38 @@
-# LegacyCam - Home Assistant Integration
+# LegacyCam for Home Assistant
 
-LegacyCam is a HACS integration for an iPhone 4 running the LegacyCam backend. It treats the phone as one Home Assistant device with a camera entity, flash switch, online/motion binary sensors, lightweight status sensors, motion detection, and optional fragmented recording.
+Manage jailbroken iPhones running [LegacyCam](https://github.com/fabiSwDevBeg/LegacyCam) as cameras in Home Assistant. The integration uses one connection per camera for live video, health and the torch. Dashboards, snapshots, motion detection and recording use the feed Home Assistant already receives.
 
-## Architecture Proposal
+The release targets **Home Assistant Core 2026.12.2** and **Frontend 20261125.5**.
 
-- `config_flow.py`: collects device name and IP address; options configure motion and recording.
-- `coordinator.py`: polls `/status` every 30 seconds.
-- `coordinator.py`: also supervises MJPEG motion analysis, flash-on-motion, FFmpeg recording, and retention cleanup.
-- `camera.py`: exposes the MJPEG stream through Home Assistant camera architecture.
-- `switch.py`: controls flash, motion detection, and recording.
-- `sensor.py`: exposes uptime, stream clients, backend version, and motion score.
-- `binary_sensor.py`: exposes online and motion status.
-- `util.py` and `const.py`: centralize endpoint generation and constants.
+<!-- ha-marketplace:exclude-start -->
+## Install
 
-## Folder Structure Proposal
+1. In Home Assistant, go to **Settings → Marketplace → Add from link**. Add this repository as an integration and install **LegacyCam**. Follow the Marketplace's restart prompt if shown.
+2. Install [LegacyCam Card](https://github.com/fabiSwDevBeg/LegacyCam_HACS_Card) from the Marketplace if you want the dedicated dashboard card.
 
-```text
-custom_components/legacycam/
-  __init__.py
-  binary_sensor.py
-  camera.py
-  config_flow.py
-  const.py
-  coordinator.py
-  sensor.py
-  switch.py
-  util.py
-  manifest.json
-```
+For manual installation, extract the `legacycam.zip` release into `custom_components/legacycam/` inside the HA configuration directory. The folder should contain `manifest.json`, Python modules, `frontend/` and `translations/`. Restart HA.
+<!-- ha-marketplace:exclude-end -->
 
-## Refactor Plan
+## Connect and configure cameras
 
-1. Use `/ping` in the config flow for cheap connection testing.
-2. Use one `DataUpdateCoordinator` for `/status` polling.
-3. Make every entity share the same `device_info`.
-4. Keep raw backend URLs out of user configuration.
-5. Keep motion and recording in Home Assistant so the iOS 7 backend only has to stream frames and control the flash.
+1. On the iPhone, set an access token in **Settings → LegacyCam**. Enable the camera and grant camera permission from the companion app when iOS prompts.
+2. In HA, go to **Settings → Devices & services → Add integration → LegacyCam**. Add one entry for each camera using its name, IPv4 address or LAN hostname and the same token. The tweak listens on port 8080.
+3. To change the address, token, motion options or recording policy, open **Settings → Devices & services → LegacyCam → Configure** for that camera. Enter a new token to replace the saved value.
 
-## Entities
+The **Online** binary sensor turns on when HA receives fresh frames. It turns off if the feed disconnects, stalls or the iPhone camera is disabled. The **Online Events** and **Offline Events** sensors keep a persistent count of transitions per camera. Open the **Online** sensor's History in Home Assistant or select **Connectivity history** in the **LegacyCam** panel. Home Assistant Recorder controls the history retention. The first successful feed counts as an online event.
 
-- `camera.legacycam`
-- `switch.legacycam_flash`
-- `switch.legacycam_motion_detection`
-- `switch.legacycam_recording`
-- `binary_sensor.legacycam_online`
-- `binary_sensor.legacycam_motion`
-- `sensor.legacycam_uptime`
-- `sensor.legacycam_stream_clients`
-- `sensor.legacycam_version`
-- `sensor.legacycam_motion_score`
+Use the **Flash** switch to control a supported torch and the **Motion Detection** switch to enable frame analysis on Home Assistant. You can configure the motion threshold, sampling interval and how long motion keeps the torch on. The camera and its token stay on the LAN, so browsers and companion apps connect to HA as usual.
 
-## Motion Detection
+## Recordings
 
-Motion detection samples the MJPEG stream in Home Assistant, compares downscaled grayscale frames, and turns on the phone flash when motion is detected. The flash is turned off again after the configured hold time if LegacyCam was the component that turned it on.
+- Each camera has one **Recording** switch shared by every dashboard and automation. It stays enabled through camera outages, integration reloads and HA restarts. Recording resumes as soon as the camera sends frames again. The switch can be operated while the camera is offline.
+- **Enable recording timeout** defaults to off. When enabled with a positive **Recording timeout (hours)**, it turns off the recording switch after that duration, measured from activation. A value of **0** means unlimited. The start time is kept across restarts. An existing positive duration is carried over as an enabled timeout.
+- **Recording segment length** defaults to 30 seconds. **Keep recordings for** defaults to two hours and applies to completed clips even when recording is disabled. Timeout and retention are independent.
+- **Recording directory** defaults to `legacycam/recordings` relative to the HA configuration directory. Each camera gets its own private subdirectory. You can configure a writable volume mounted in HA. The server needs FFmpeg with libx264. Recording errors appear on the recording switch.
+- In the HA sidebar, open **LegacyCam**, select a camera, set **From** and **To**, then choose **Find recordings**. The panel lists clips that overlap the selected interval and plays them inside HA. All times are shown in your browser's local time zone. The panel and playback endpoint are available to HA administrators.
 
-Options:
+## Upgrade from LegacyCam 1.0
 
-- Motion threshold: default `6`, expressed as a 0-100 frame-difference score.
-- Motion sample interval: default `1.0` second.
-- Motion flash hold seconds: default `10`.
-
-## Recording
-
-Recording uses the local `ffmpeg` binary to save segmented MP4 files from the MJPEG stream.
-
-Options:
-
-- Device IP: editable in the integration options; changing it reloads all entities and the stream hub.
-- Recording duration: default `0` (unlimited); positive values stop the recording after that many hours.
-- Fragment duration: `5` to `300` seconds, default `30`.
-- Retention: minimum `1` hour, default `2`. There is no hard upper limit in the options schema.
-- Recording path: default `www/legacycam`, resolved under Home Assistant's `/config` directory. In Docker this normally lives on the Home Assistant config volume; in Home Assistant OS/standalone it remains inside the persistent config directory. Absolute paths are accepted for advanced installs.
-
-Generated files use this pattern:
-
-```text
-legacycam_YYYYMMDD_HHMMSS.mp4
-```
-
-Recording, motion detection, snapshots, and all camera cards consume frames from one shared Home Assistant connection to the iPhone. The iPhone stream reconnects automatically after a disconnect or when another client takes priority.
-
-## Breaking Changes
-
-- Recording settings moved to the integration options flow.
-- Motion detection and recording are controlled by switch entities.
-- Flash switch state is no longer local; it is read from `/status`.
-- The backend must expose `/ping`, `/status`, and `/flash/status`.
-
-## Migration Steps
-
-1. Update the iPhone backend first.
-2. Update this HACS integration and restart Home Assistant.
-3. If an existing config entry has old clip/retention fields, it can remain; they are ignored.
-4. Update dashboards to use the camera and switch entities instead of raw backend URLs.
-
-## Supported Backend Endpoints
-
-```text
-http://DEVICE_IP:8080/ping
-http://DEVICE_IP:8080/status
-http://DEVICE_IP:8080/stream
-http://DEVICE_IP:8080/flash/on
-http://DEVICE_IP:8080/flash/off
-http://DEVICE_IP:8080/flash/status
-```
+- Update the HA integration and the iPhone package together to use authentication and the shared control channel. The old tweak can still be viewed in legacy MJPEG mode with the token empty. Torch control in HA requires the new channel.
+- Existing camera entries and entity IDs carry over. The first run imports the previous HA switch state if one was saved. You can confirm recording is enabled using the camera's **Recording** switch.
+- Old clips stay where they were stored. If present, the panel lists them in a **Previous shared archive**. The old filenames do not identify their camera, so the archive is shown once per legacy folder. Earlier clips under `www/` continue to be reachable via HA's existing `/local/` paths until you move or remove them.

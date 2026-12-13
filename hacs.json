@@ -1,8 +1,5 @@
 {
   "name": "LegacyCam",
-  "content_in_root": false,
-  "render_readme": true,
-  "homeassistant": "2024.0.0",
-  "domain": "legacycam",
-  "iot_class": "local_polling"
+  "homeassistant": "2026.12.2",
+  "render_readme": true
 }

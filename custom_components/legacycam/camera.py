@@ -12,11 +12,11 @@ from .const import (
     DEFAULT_NAME,
     DOMAIN,
 )
-from .util import configured_ip, device_info
+from .util import device_info
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback):
-    ip = configured_ip(entry)
+    ip = entry.data.get("entity_key", entry.data["ip"])
     name = entry.data.get(CONF_NAME, DEFAULT_NAME)
     coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
 
@@ -31,6 +31,7 @@ class LegacyCamCamera(CoordinatorEntity, Camera):
         self._ip = ip
         self._name = name
         self.content_type = "image/jpeg"
+        self._attr_brand = "LegacyCam"
 
     @property
     def name(self):
@@ -46,7 +47,7 @@ class LegacyCamCamera(CoordinatorEntity, Camera):
 
     @property
     def available(self):
-        return bool((self.coordinator.data or {}).get("online")) and self.coordinator.stream.connected
+        return self.coordinator.stream.connected
 
     async def stream_source(self):
         return None

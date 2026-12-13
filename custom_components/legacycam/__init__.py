@@ -1,52 +1,64 @@
+"""LegacyCam integration setup."""
+
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import HomeAssistant
+
 from .const import DOMAIN
 from .coordinator import LegacyCamCoordinator
-from .util import configured_ip
+from .panel import async_setup_panel
+from .util import configured_ip, configured_token
 
-PLATFORMS = ["camera", "switch", "sensor", "binary_sensor"]
+PLATFORMS = [Platform.CAMERA, Platform.SWITCH, Platform.SENSOR, Platform.BINARY_SENSOR]
 
 
-async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry):
+async def async_setup(hass, config):
+    hass.data.setdefault(DOMAIN, {})
+    await async_setup_panel(hass)
+    return True
+
+
+async def async_migrate_entry(hass, entry):
+    if entry.version == 1:
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, "entity_key": configured_ip(entry)}, version=2
+        )
+    return entry.version == 2
+
+
+async def _async_update_listener(hass, entry):
     coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
-    if configured_ip(entry) != coordinator.ip:
-        hass.config_entries.async_update_entry(entry, unique_id=configured_ip(entry))
+    ip = configured_ip(entry)
+    if ip != coordinator.ip or configured_token(entry) != coordinator.token:
         await hass.config_entries.async_reload(entry.entry_id)
         return
-
     await coordinator.async_options_updated()
-    await coordinator.async_request_refresh()
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
-    hass.data.setdefault(DOMAIN, {})
-    ip = configured_ip(entry)
     if entry.unique_id is None:
-        hass.config_entries.async_update_entry(entry, unique_id=ip)
+        hass.config_entries.async_update_entry(entry, unique_id=configured_ip(entry))
 
-    coordinator = LegacyCamCoordinator(hass, ip, entry)
+    coordinator = LegacyCamCoordinator(hass, entry)
     await coordinator.async_config_entry_first_refresh()
-    await coordinator.async_start_stream()
-
-    hass.data[DOMAIN][entry.entry_id] = {
-        "coordinator": coordinator,
-    }
+    hass.data[DOMAIN][entry.entry_id] = {"coordinator": coordinator}
 
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
-
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-
+    entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, coordinator.async_shutdown))
+    await coordinator.async_start()
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except Exception:
+        await coordinator.async_shutdown()
+        hass.data[DOMAIN].pop(entry.entry_id, None)
+        raise
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry):
-    data = hass.data[DOMAIN].get(entry.entry_id)
-    if data:
-        await data["coordinator"].async_shutdown()
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
 
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-
-    if unload_ok:
-        hass.data[DOMAIN].pop(entry.entry_id, None)
-
-    return unload_ok
+    coordinator = hass.data[DOMAIN].pop(entry.entry_id)["coordinator"]
+    await coordinator.async_shutdown()
+    return True

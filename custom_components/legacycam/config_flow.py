@@ -1,7 +1,15 @@
+"""Camera registration and per-camera recording and motion options."""
+
+from uuid import uuid4
+
 import voluptuous as vol
+
 from homeassistant import config_entries
 from homeassistant.core import callback
+from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, TextSelectorType
+
 from .const import (
+    CONF_ACCESS_TOKEN,
     CONF_IP,
     CONF_MOTION_FLASH_HOLD_SECONDS,
     CONF_MOTION_SAMPLE_INTERVAL,
@@ -11,20 +19,25 @@ from .const import (
     CONF_RECORDING_PATH,
     CONF_RECORDING_RETENTION_HOURS,
     CONF_RECORDING_SEGMENT_SECONDS,
+    CONF_RECORDING_TIMEOUT_ENABLED,
     DEFAULT_MOTION_FLASH_HOLD_SECONDS,
     DEFAULT_MOTION_SAMPLE_INTERVAL,
     DEFAULT_MOTION_THRESHOLD,
     DEFAULT_NAME,
-    DEFAULT_RECORDING_DURATION_HOURS,
     DEFAULT_RECORDING_PATH,
     DEFAULT_RECORDING_RETENTION_HOURS,
     DEFAULT_RECORDING_SEGMENT_SECONDS,
     DOMAIN,
+    LEGACY_RECORDING_PATH,
 )
-from .util import test_camera
+from .recording import is_public_root, recording_root
+from .util import configured_ip, configured_token, test_camera, validate_address, validate_token
+
+_PASSWORD = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 
 
 class LegacyCamConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
+    VERSION = 2
 
     @staticmethod
     @callback
@@ -33,93 +46,123 @@ class LegacyCamConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_user(self, user_input=None):
         errors = {}
-
+        values = user_input or {}
         if user_input is not None:
-
-            ip_ok = await test_camera(self.hass, user_input[CONF_IP])
-
-            if not ip_ok:
-                errors["base"] = "cannot_connect"
+            try:
+                ip = validate_address(values[CONF_IP])
+                token = validate_token(values.get(CONF_ACCESS_TOKEN, ""))
+            except vol.Invalid as err:
+                errors["base"] = "invalid_token" if "token" in str(err) else "invalid_address"
             else:
-                await self.async_set_unique_id(user_input[CONF_IP])
+                await self.async_set_unique_id(ip)
                 self._abort_if_unique_id_configured()
-                return self.async_create_entry(
-                    title=user_input[CONF_NAME],
-                    data=user_input
-                )
+                if any(configured_ip(entry).lower().rstrip(".") == ip for entry in self._async_current_entries()):
+                    return self.async_abort(reason="already_configured")
+                error = await test_camera(ip, token)
+                if error:
+                    errors["base"] = error
+                else:
+                    name = values[CONF_NAME].strip() or DEFAULT_NAME
+                    return self.async_create_entry(
+                        title=name,
+                        data={CONF_NAME: name, CONF_IP: ip, CONF_ACCESS_TOKEN: token, "entity_key": uuid4().hex},
+                    )
 
-        schema = vol.Schema({
-            vol.Required(CONF_NAME, default=DEFAULT_NAME): str,
-            vol.Required(CONF_IP): str,
-        })
-        
         return self.async_show_form(
             step_id="user",
-            data_schema=schema,
-            errors=errors
+            data_schema=vol.Schema({
+                vol.Required(CONF_NAME, default=values.get(CONF_NAME, DEFAULT_NAME)): str,
+                vol.Required(CONF_IP, default=values.get(CONF_IP, "")): str,
+                vol.Optional(CONF_ACCESS_TOKEN): _PASSWORD,
+            }),
+            errors=errors,
         )
 
 
 class LegacyCamOptionsFlow(config_entries.OptionsFlow):
-
     async def async_step_init(self, user_input=None):
-        options = self.config_entry.options
-        values = {**options, **(user_input or {})}
-        ip = values.get(CONF_IP, self.config_entry.data[CONF_IP])
+        entry = self.config_entry
+        values = {**entry.options, **(user_input or {})}
+        current_ip = configured_ip(entry)
+        current_token = configured_token(entry)
         errors = {}
+
         if user_input is not None:
-            ip = user_input[CONF_IP]
-            current_ip = self.config_entry.options.get(
-                CONF_IP,
-                self.config_entry.data[CONF_IP],
-            )
-            duplicate = any(
-                entry.entry_id != self.config_entry.entry_id
-                and entry.domain == DOMAIN
-                and entry.options.get(CONF_IP, entry.data.get(CONF_IP)) == ip
-                for entry in self.hass.config_entries.async_entries(DOMAIN)
-            )
-            if duplicate:
-                errors["base"] = "already_configured"
-            elif ip != current_ip and not await test_camera(self.hass, ip):
-                errors["base"] = "cannot_connect"
+            try:
+                ip = validate_address(user_input[CONF_IP])
+                token = validate_token(user_input.get(CONF_ACCESS_TOKEN) or current_token)
+            except vol.Invalid as err:
+                errors["base"] = "invalid_token" if "token" in str(err) else "invalid_address"
             else:
-                return self.async_create_entry(title="", data=user_input)
+                errors = await self._validate_options(user_input, ip, token, current_ip)
+                if not errors:
+                    options = {**entry.options, **user_input, CONF_IP: ip, CONF_ACCESS_TOKEN: token}
+                    # Keep pointing to the existing shared archive after switching to private storage.
+                    options.setdefault("legacy_recording_path", entry.options.get(CONF_RECORDING_PATH, LEGACY_RECORDING_PATH))
+                    if ip != current_ip:
+                        self.hass.config_entries.async_update_entry(entry, unique_id=ip, options=options)
+                    return self.async_create_entry(title="", data=options)
 
-        schema = vol.Schema({
-            vol.Required(CONF_IP, default=ip): str,
-            vol.Required(
-                CONF_RECORDING_SEGMENT_SECONDS,
-                default=values.get(CONF_RECORDING_SEGMENT_SECONDS, DEFAULT_RECORDING_SEGMENT_SECONDS),
-            ): vol.All(vol.Coerce(int), vol.Range(min=5, max=300)),
-            vol.Required(
-                CONF_RECORDING_DURATION_HOURS,
-                default=values.get(CONF_RECORDING_DURATION_HOURS, DEFAULT_RECORDING_DURATION_HOURS),
-            ): vol.All(vol.Coerce(int), vol.Range(min=0)),
-            vol.Required(
-                CONF_RECORDING_RETENTION_HOURS,
-                default=values.get(CONF_RECORDING_RETENTION_HOURS, DEFAULT_RECORDING_RETENTION_HOURS),
-            ): vol.All(vol.Coerce(int), vol.Range(min=1)),
-            vol.Required(
-                CONF_RECORDING_PATH,
-                default=values.get(CONF_RECORDING_PATH, DEFAULT_RECORDING_PATH),
-            ): str,
-            vol.Required(
-                CONF_MOTION_THRESHOLD,
-                default=values.get(CONF_MOTION_THRESHOLD, DEFAULT_MOTION_THRESHOLD),
-            ): vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
-            vol.Required(
-                CONF_MOTION_SAMPLE_INTERVAL,
-                default=values.get(CONF_MOTION_SAMPLE_INTERVAL, DEFAULT_MOTION_SAMPLE_INTERVAL),
-            ): vol.All(vol.Coerce(float), vol.Range(min=0.2, max=10)),
-            vol.Required(
-                CONF_MOTION_FLASH_HOLD_SECONDS,
-                default=values.get(CONF_MOTION_FLASH_HOLD_SECONDS, DEFAULT_MOTION_FLASH_HOLD_SECONDS),
-            ): vol.All(vol.Coerce(int), vol.Range(min=1, max=120)),
-        })
-
+        path = values.get(CONF_RECORDING_PATH, DEFAULT_RECORDING_PATH)
+        if path == LEGACY_RECORDING_PATH or path.startswith("www/"):
+            path = DEFAULT_RECORDING_PATH
         return self.async_show_form(
             step_id="init",
-            data_schema=schema,
+            data_schema=vol.Schema({
+                vol.Required(CONF_IP, default=values.get(CONF_IP, current_ip)): str,
+                vol.Optional(CONF_ACCESS_TOKEN): _PASSWORD,
+                vol.Required(
+                    CONF_RECORDING_SEGMENT_SECONDS,
+                    default=values.get(CONF_RECORDING_SEGMENT_SECONDS, DEFAULT_RECORDING_SEGMENT_SECONDS),
+                ): vol.All(vol.Coerce(int), vol.Range(min=5, max=300)),
+                vol.Required(
+                    CONF_RECORDING_TIMEOUT_ENABLED,
+                    default=values.get(CONF_RECORDING_TIMEOUT_ENABLED, bool(values.get(CONF_RECORDING_DURATION_HOURS))),
+                ): bool,
+                vol.Required(
+                    CONF_RECORDING_DURATION_HOURS,
+                    default=values.get(CONF_RECORDING_DURATION_HOURS, 0),
+                ): vol.All(vol.Coerce(int), vol.Range(min=0, max=8760)),
+                vol.Required(
+                    CONF_RECORDING_RETENTION_HOURS,
+                    default=values.get(CONF_RECORDING_RETENTION_HOURS, DEFAULT_RECORDING_RETENTION_HOURS),
+                ): vol.All(vol.Coerce(int), vol.Range(min=1, max=87600)),
+                vol.Required(CONF_RECORDING_PATH, default=path): str,
+                vol.Required(
+                    CONF_MOTION_THRESHOLD,
+                    default=values.get(CONF_MOTION_THRESHOLD, DEFAULT_MOTION_THRESHOLD),
+                ): vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
+                vol.Required(
+                    CONF_MOTION_SAMPLE_INTERVAL,
+                    default=values.get(CONF_MOTION_SAMPLE_INTERVAL, DEFAULT_MOTION_SAMPLE_INTERVAL),
+                ): vol.All(vol.Coerce(float), vol.Range(min=0.2, max=10)),
+                vol.Required(
+                    CONF_MOTION_FLASH_HOLD_SECONDS,
+                    default=values.get(CONF_MOTION_FLASH_HOLD_SECONDS, DEFAULT_MOTION_FLASH_HOLD_SECONDS),
+                ): vol.All(vol.Coerce(int), vol.Range(min=1, max=120)),
+            }),
             errors=errors,
         )
+
+    async def _validate_options(self, values, ip, token, current_ip):
+        duplicate = any(
+            entry.entry_id != self.config_entry.entry_id
+            and configured_ip(entry).lower().rstrip(".") == ip
+            for entry in self.hass.config_entries.async_entries(DOMAIN)
+        )
+        if duplicate:
+            return {"base": "already_configured"}
+
+        config_dir = self.hass.config.config_dir
+        try:
+            path = await self.hass.async_add_executor_job(recording_root, config_dir, values[CONF_RECORDING_PATH])
+            is_public = await self.hass.async_add_executor_job(is_public_root, config_dir, path)
+        except (OSError, RuntimeError, ValueError):
+            return {CONF_RECORDING_PATH: "invalid_path"}
+        if not values[CONF_RECORDING_PATH].strip() or is_public:
+            return {CONF_RECORDING_PATH: "invalid_path"}
+
+        if ip != current_ip.lower().rstrip("."):
+            if error := await test_camera(ip, token):
+                return {"base": error}
+        return {}

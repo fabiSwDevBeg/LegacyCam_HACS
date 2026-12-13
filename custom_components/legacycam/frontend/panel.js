@@ -1,0 +1,256 @@
+const labels = {
+  en: {
+    settings: "Camera settings", camera: "Camera or archive", from: "From", to: "To",
+    search: "Find recordings", recordings: "Recordings", archive: "Previous shared archive",
+    empty: "No recordings in this time range.", noCameras: "No LegacyCam cameras are set up.",
+    invalid: "Choose a valid time range.", error: "Could not load LegacyCam recordings.",
+    loading: "Loading…", online: "Online", offline: "Offline", history: "Connectivity history",
+    recordingOn: "Recording enabled", recordingOff: "Recording disabled",
+    previous: "Previous", next: "Next", play: "Play", close: "Close player",
+  },
+  it: {
+    settings: "Impostazioni telecamere", camera: "Telecamera o archivio", from: "Da", to: "A",
+    search: "Cerca registrazioni", recordings: "Registrazioni", archive: "Archivio condiviso precedente",
+    empty: "Nessuna registrazione nell’intervallo selezionato.", noCameras: "Nessuna telecamera LegacyCam configurata.",
+    invalid: "Seleziona un intervallo valido.", error: "Impossibile caricare le registrazioni LegacyCam.",
+    loading: "Caricamento…", online: "Online", offline: "Offline", history: "Storico connessione",
+    recordingOn: "Registrazione attiva", recordingOff: "Registrazione disattivata",
+    previous: "Precedente", next: "Avanti", play: "Riproduci", close: "Chiudi video",
+  },
+};
+
+function localInput(date) {
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+class LegacyCamPanel extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._cameras = [];
+    this._request = 0;
+    this._page = 0;
+  }
+
+  connectedCallback() {
+    if (this._hass) this._load();
+  }
+
+  disconnectedCallback() {
+    this._request++;
+    this._closeVideo();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!this.$ && this.isConnected) this._load();
+    this._updateCameras();
+  }
+
+  async _load() {
+    if (!this.$) this._render();
+    const id = ++this._request;
+    this.$.message.textContent = this.t.loading;
+    try {
+      const { cameras, archives } = await this._hass.callApi("GET", "legacycam/cameras");
+      if (id !== this._request) return;
+      this._cameras = cameras;
+      this.$.camera.replaceChildren();
+      for (const camera of cameras) this.$.camera.add(new Option(camera.name, `${camera.id}/camera`));
+      for (const archive of archives) {
+        this.$.camera.add(new Option(`${this.t.archive} · ${archive.name}`, `${archive.id}/archive`));
+      }
+      this._cameraList();
+      this.$.search.disabled = !cameras.length;
+      await this._search(0);
+    } catch (error) {
+      if (id === this._request) this.$.message.textContent = this.t.error;
+    }
+  }
+
+  _render() {
+    this.t = this._hass.language.startsWith("it") ? labels.it : labels.en;
+    this.shadowRoot.innerHTML = `
+      <style>
+        :host { display: block; color: var(--primary-text-color); }
+        header { display: flex; align-items: center; gap: 12px; height: 56px; padding: 0 16px;
+          background: var(--app-header-background-color); color: var(--app-header-text-color); font-size: 20px; }
+        main { max-width: 930px; margin: auto; padding: 20px 16px 48px; display: grid; gap: 16px; }
+        ha-card { padding: 16px; }
+        a { color: var(--primary-color); }
+        h2 { font-size: 20px; margin: 0 0 16px; }
+        form, .row, nav { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+        form { align-items: end; }
+        label { display: grid; gap: 4px; font-size: 14px; }
+        button, select, input { color: inherit; background: var(--card-background-color); font: inherit;
+          border: 1px solid var(--divider-color); border-radius: 6px; padding: 8px; }
+        button { cursor: pointer; } button:disabled { opacity: .5; cursor: default; }
+        button.primary { background: var(--primary-color); color: var(--text-primary-color); }
+        .row { padding: 8px 0; border-top: 1px solid var(--divider-color); }
+        .row strong { margin-inline-end: auto; }
+        small, time { color: var(--secondary-text-color); }
+        .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block;
+          background: var(--error-color, #db4437); margin-inline-end: 6px; }
+        .dot.online { background: var(--success-color, #43a047); }
+        video { width: 100%; max-height: 65vh; margin-top: 12px; }
+        [hidden] { display: none; }
+      </style>
+      <header><ha-menu-button></ha-menu-button>LegacyCam</header>
+      <main>
+        <ha-card>
+          <a href="/config/integrations/integration/legacycam">${this.t.settings}</a>
+          <p id="cameraEmpty" hidden>${this.t.noCameras}</p>
+          <div id="cameras"></div>
+        </ha-card>
+        <ha-card>
+          <h2>${this.t.recordings}</h2>
+          <form id="filters">
+            <label>${this.t.camera}<select id="camera"></select></label>
+            <label>${this.t.from}<input id="from" type="datetime-local" required></label>
+            <label>${this.t.to}<input id="to" type="datetime-local" required></label>
+            <button type="submit" class="primary" id="search">${this.t.search}</button>
+          </form>
+          <p id="message" role="status"></p>
+          <div id="player" hidden>
+            <button type="button" id="close">${this.t.close}</button>
+            <video id="video" controls playsinline preload="metadata"></video>
+          </div>
+          <div id="clips"></div>
+          <nav id="pages" hidden>
+            <button type="button" id="prev">${this.t.previous}</button>
+            <button type="button" id="next">${this.t.next}</button>
+          </nav>
+        </ha-card>
+      </main>`;
+    this.$ = Object.fromEntries([...this.shadowRoot.querySelectorAll("[id]")].map((el) => [el.id, el]));
+    const menu = this.shadowRoot.querySelector("ha-menu-button");
+    menu.hass = this._hass;
+    menu.narrow = Boolean(this.narrow);
+    this.$.from.value = localInput(new Date(Date.now() - 24 * 3600000));
+    this.$.to.value = localInput(new Date());
+    this.$.filters.addEventListener("submit", (event) => {
+      event.preventDefault();
+      this._search(0);
+    });
+    this.$.camera.addEventListener("change", () => this._search(0));
+    this.$.prev.addEventListener("click", () => this._search(this._page - 1));
+    this.$.next.addEventListener("click", () => this._search(this._page + 1));
+    this.$.close.addEventListener("click", () => this._closeVideo());
+  }
+
+  _cameraList() {
+    this.$.cameraEmpty.hidden = Boolean(this._cameras.length);
+    this.$.cameras.replaceChildren();
+    for (const camera of this._cameras) {
+      const row = document.createElement("div");
+      row.className = "row";
+      const title = document.createElement("strong");
+      title.textContent = `${camera.name} · ${camera.address}`;
+      const state = document.createElement("span");
+      state.dataset.state = camera.id;
+      const recording = document.createElement("small");
+      recording.dataset.recording = camera.id;
+      row.append(title, state, recording);
+      if (camera.connectivity) {
+        const history = document.createElement("button");
+        history.textContent = this.t.history;
+        history.addEventListener("click", () => this.dispatchEvent(new CustomEvent("hass-more-info", {
+          detail: { entityId: camera.connectivity }, bubbles: true, composed: true,
+        })));
+        row.append(history);
+      }
+      this.$.cameras.append(row);
+    }
+    this._updateCameras();
+  }
+
+  _updateCameras() {
+    if (!this.$) return;
+    for (const camera of this._cameras) {
+      const state = this.$.cameras.querySelector(`[data-state="${CSS.escape(camera.id)}"]`);
+      const recording = this.$.cameras.querySelector(`[data-recording="${CSS.escape(camera.id)}"]`);
+      const online = this._hass.states[camera.connectivity]?.state === "on";
+      const text = online ? this.t.online : this.t.offline;
+      if (state && state.textContent !== text) {
+        const dot = document.createElement("span");
+        dot.className = online ? "dot online" : "dot";
+        dot.setAttribute("aria-hidden", "true");
+        state.replaceChildren(dot, text);
+      }
+      if (recording) {
+        const active = this._hass.states[camera.recording]?.state === "on";
+        recording.textContent = active ? this.t.recordingOn : this.t.recordingOff;
+      }
+    }
+  }
+
+  async _search(page) {
+    const id = ++this._request;
+    this._closeVideo();
+    this.$.clips.replaceChildren();
+    this.$.pages.hidden = true;
+    const source = this.$.camera.value;
+    if (!source) {
+      this.$.message.textContent = "";
+      return;
+    }
+
+    const start = new Date(this.$.from.value).getTime() / 1000;
+    const end = new Date(this.$.to.value).getTime() / 1000 + 59;
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) {
+      this.$.message.textContent = this.t.invalid;
+      return;
+    }
+
+    this.$.message.textContent = this.t.loading;
+    try {
+      const query = new URLSearchParams({ start, end, page });
+      const { clips, has_next: next } = await this._hass.callApi("GET", `legacycam/recordings/${source}?${query}`);
+      if (id !== this._request) return;
+      this._page = page;
+      this.$.message.textContent = clips.length ? "" : this.t.empty;
+      this.$.prev.disabled = page === 0;
+      this.$.next.disabled = !next;
+      this.$.pages.hidden = !page && !next;
+      const format = new Intl.DateTimeFormat(this._hass.language, { dateStyle: "medium", timeStyle: "medium" });
+      for (const clip of clips) {
+        const row = document.createElement("div");
+        row.className = "row";
+        const title = document.createElement("strong");
+        title.textContent = format.formatRange(new Date(clip.start * 1000), new Date(clip.end * 1000));
+        const play = document.createElement("button");
+        play.textContent = this.t.play;
+        play.addEventListener("click", () => this._play(source, clip.name));
+        row.append(title, play);
+        this.$.clips.append(row);
+      }
+    } catch (error) {
+      if (id === this._request) this.$.message.textContent = this.t.error;
+    }
+  }
+
+  async _play(source, name) {
+    const id = ++this._request;
+    try {
+      const { url } = await this._hass.callApi(
+        "GET", `legacycam/recordings/${source}?clip=${encodeURIComponent(name)}`
+      );
+      if (id !== this._request) return;
+      this.$.message.textContent = "";
+      this.$.player.hidden = false;
+      this.$.video.src = url;
+      this.$.video.play().catch(() => {});
+    } catch (error) {
+      if (id === this._request) this.$.message.textContent = this.t.error;
+    }
+  }
+
+  _closeVideo() {
+    if (!this.$) return;
+    this.$.video.removeAttribute("src");
+    this.$.video.load();
+    this.$.player.hidden = true;
+  }
+}
+
+customElements.define("legacycam-panel", LegacyCamPanel);

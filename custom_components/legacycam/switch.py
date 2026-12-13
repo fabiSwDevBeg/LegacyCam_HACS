@@ -1,7 +1,6 @@
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -9,16 +8,13 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import (
     CONF_NAME,
     DEFAULT_NAME,
-    DEFAULT_TIMEOUT,
     DOMAIN,
-    ENDPOINT_FLASH_OFF,
-    ENDPOINT_FLASH_ON,
 )
-from .util import configured_ip, device_info, endpoint_url
+from .util import device_info
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback):
-    ip = configured_ip(entry)
+    ip = entry.data.get("entity_key", entry.data["ip"])
     name = entry.data.get(CONF_NAME, DEFAULT_NAME)
     coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
 
@@ -50,25 +46,17 @@ class LegacyCamFlashSwitch(CoordinatorEntity, SwitchEntity):
 
     @property
     def available(self):
-        return bool((self.coordinator.data or {}).get("online"))
+        return self.coordinator.stream.controls_available
 
     @property
     def is_on(self):
         return bool((self.coordinator.data or {}).get("flash"))
 
     async def async_turn_on(self):
-        await self._call(ENDPOINT_FLASH_ON)
-        await self.coordinator.async_request_refresh()
+        await self.coordinator.async_set_flash(True)
 
     async def async_turn_off(self):
-        await self._call(ENDPOINT_FLASH_OFF)
-        await self.coordinator.async_request_refresh()
-
-    async def _call(self, path):
-        session = async_get_clientsession(self.hass)
-
-        async with session.get(endpoint_url(self._ip, path), timeout=DEFAULT_TIMEOUT):
-            return
+        await self.coordinator.async_set_flash(False)
 
 
 class LegacyCamRuntimeSwitch(CoordinatorEntity, SwitchEntity):
@@ -119,6 +107,10 @@ class LegacyCamRecordingSwitch(RestoreEntity, LegacyCamRuntimeSwitch):
         return f"legacycam_recording_{self._ip}"
 
     @property
+    def available(self):
+        return True
+
+    @property
     def is_on(self):
         return bool((self.coordinator.data or {}).get("recording"))
 
@@ -127,6 +119,7 @@ class LegacyCamRecordingSwitch(RestoreEntity, LegacyCamRuntimeSwitch):
         return {
             "path": (self.coordinator.data or {}).get("recording_path"),
             "error": (self.coordinator.data or {}).get("recording_error"),
+            "timeout_enabled": (self.coordinator.data or {}).get("recording_timeout_enabled"),
             "duration_hours": (self.coordinator.data or {}).get("recording_duration_hours"),
             "elapsed_seconds": (self.coordinator.data or {}).get("recording_elapsed_seconds"),
         }
@@ -134,8 +127,7 @@ class LegacyCamRecordingSwitch(RestoreEntity, LegacyCamRuntimeSwitch):
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
         last_state = await self.async_get_last_state()
-        if last_state and last_state.state == "on":
-            await self.coordinator.async_set_recording_enabled(True)
+        await self.coordinator.async_restore_recording(bool(last_state and last_state.state == "on"))
 
     async def async_turn_on(self):
         await self.coordinator.async_set_recording_enabled(True)

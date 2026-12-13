@@ -1,0 +1,143 @@
+"""Authenticated Home Assistant panel and recording playback."""
+
+from datetime import timedelta
+import math
+from pathlib import Path
+
+from aiohttp import web
+
+from homeassistant.components.http import HomeAssistantView, StaticPathConfig
+from homeassistant.components.http.auth import async_sign_path
+from homeassistant.components.http.const import KEY_HASS_USER
+from homeassistant.components.panel_custom import async_register_panel
+from homeassistant.helpers import entity_registry as er
+
+from .const import DOMAIN
+from .recording import CLIP_NAME, clip_path, list_clips
+
+_API = "/api/legacycam"
+_PAGE_SIZE = 50
+
+
+async def async_setup_panel(hass):
+    module_url = "/api/legacycam/panel.js"
+    await hass.http.async_register_static_paths([
+        StaticPathConfig(module_url, str(Path(__file__).parent / "frontend" / "panel.js"), False)
+    ])
+    hass.http.register_view(CamerasView(hass))
+    hass.http.register_view(RecordingsView(hass))
+    hass.http.register_view(ClipView(hass))
+    await async_register_panel(
+        hass,
+        frontend_url_path="legacycam",
+        webcomponent_name="legacycam-panel",
+        sidebar_title="LegacyCam",
+        sidebar_icon="mdi:cctv",
+        module_url=f"{module_url}?v=1.1.0",
+        require_admin=True,
+    )
+
+
+class LegacyCamView(HomeAssistantView):
+    def __init__(self, hass):
+        self.hass = hass
+
+    @staticmethod
+    def require_admin(request):
+        if not request[KEY_HASS_USER].is_admin:
+            raise web.HTTPForbidden()
+
+    def camera(self, entry_id):
+        camera = self.hass.data[DOMAIN].get(entry_id)
+        if camera is None:
+            raise web.HTTPNotFound()
+        return camera["coordinator"]
+
+    def root(self, entry_id, scope):
+        camera = self.camera(entry_id)
+        if scope == "camera":
+            return camera.recording_path
+        if scope == "archive":
+            return camera.legacy_recording_path
+        raise web.HTTPNotFound()
+
+
+class CamerasView(LegacyCamView):
+    url = f"{_API}/cameras"
+    name = "api:legacycam:cameras"
+
+    async def get(self, request):
+        self.require_admin(request)
+        registry = er.async_get(self.hass)
+        cameras = []
+        archives = {}
+        for entry_id, item in self.hass.data[DOMAIN].items():
+            camera = item["coordinator"]
+            key = camera.entry.data.get("entity_key", camera.entry.data["ip"])
+            cameras.append({
+                "id": entry_id,
+                "name": camera.entry.title,
+                "address": camera.ip,
+                "connectivity": registry.async_get_entity_id("binary_sensor", DOMAIN, f"legacycam_online_{key}"),
+                "recording": registry.async_get_entity_id("switch", DOMAIN, f"legacycam_recording_{key}"),
+            })
+            archives.setdefault(camera.legacy_recording_path, (entry_id, camera.legacy_recording_path.name))
+
+        def existing_archives():
+            return [
+                {"id": entry_id, "name": name}
+                for root, (entry_id, name) in archives.items()
+                if any(CLIP_NAME.fullmatch(path.name) for path in root.glob("legacycam_*.mp4"))
+            ]
+
+        return self.json({
+            "cameras": cameras,
+            "archives": await self.hass.async_add_executor_job(existing_archives),
+        })
+
+
+class RecordingsView(LegacyCamView):
+    url = f"{_API}/recordings/{{entry_id}}/{{scope}}"
+    name = "api:legacycam:recordings"
+
+    async def get(self, request, entry_id, scope):
+        self.require_admin(request)
+        root = self.root(entry_id, scope)
+
+        if filename := request.query.get("clip"):
+            clip = await self.hass.async_add_executor_job(clip_path, root, filename)
+            if clip is None:
+                raise web.HTTPNotFound()
+            path = f"{_API}/clip/{entry_id}/{scope}/{filename}"
+            return self.json({"url": async_sign_path(self.hass, path, timedelta(hours=1))})
+
+        try:
+            start = float(request.query["start"])
+            end = float(request.query["end"])
+            page = int(request.query.get("page", 0))
+            if not (math.isfinite(start) and math.isfinite(end) and start <= end and page >= 0):
+                raise ValueError
+        except (KeyError, ValueError):
+            raise web.HTTPBadRequest(text="Invalid recording range") from None
+
+        clips = await self.hass.async_add_executor_job(list_clips, root, start, end, scope == "archive")
+        offset = page * _PAGE_SIZE
+        return self.json({
+            "clips": clips[offset:offset + _PAGE_SIZE],
+            "has_next": offset + _PAGE_SIZE < len(clips),
+        })
+
+
+class ClipView(LegacyCamView):
+    url = f"{_API}/clip/{{entry_id}}/{{scope}}/{{filename}}"
+    name = "api:legacycam:clip"
+
+    async def get(self, request, entry_id, scope, filename):
+        self.require_admin(request)
+        root = self.root(entry_id, scope)
+        clip = await self.hass.async_add_executor_job(clip_path, root, filename)
+        if clip is None:
+            raise web.HTTPNotFound()
+        return web.FileResponse(clip, headers={"Cache-Control": "private, no-store", "Content-Type": "video/mp4"})
+
+    head = get

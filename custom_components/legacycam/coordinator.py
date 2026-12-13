@@ -1,14 +1,16 @@
+"""Runtime state shared by all Home Assistant entities for a camera."""
+
 import asyncio
 import contextlib
+from datetime import timedelta
 import io
 import logging
-import os
 import shutil
 import time
-from datetime import timedelta
-from pathlib import Path
 
-from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .const import (
@@ -19,6 +21,7 @@ from .const import (
     CONF_RECORDING_PATH,
     CONF_RECORDING_RETENTION_HOURS,
     CONF_RECORDING_SEGMENT_SECONDS,
+    CONF_RECORDING_TIMEOUT_ENABLED,
     DEFAULT_MOTION_FLASH_HOLD_SECONDS,
     DEFAULT_MOTION_SAMPLE_INTERVAL,
     DEFAULT_MOTION_THRESHOLD,
@@ -26,153 +29,213 @@ from .const import (
     DEFAULT_RECORDING_PATH,
     DEFAULT_RECORDING_RETENTION_HOURS,
     DEFAULT_RECORDING_SEGMENT_SECONDS,
-    DEFAULT_TIMEOUT,
-    ENDPOINT_FLASH_OFF,
-    ENDPOINT_FLASH_ON,
-    ENDPOINT_STATUS,
+    DOMAIN,
+    LEGACY_RECORDING_PATH,
     UPDATE_INTERVAL_SECONDS,
 )
-from .util import endpoint_url
+from .recording import is_public_root, prune_clips, record_stream, recording_root
 from .stream import LegacyCamStreamHub
+from .util import configured_ip, configured_token
 
 _LOGGER = logging.getLogger(__name__)
 
 
 class LegacyCamCoordinator(DataUpdateCoordinator):
-
-    def __init__(self, hass, ip, entry):
-        self.hass = hass
-        self.ip = ip
+    def __init__(self, hass, entry):
+        self.ip = configured_ip(entry)
+        self.token = configured_token(entry)
         self.entry = entry
-        self.session = async_get_clientsession(hass)
-        self.stream = LegacyCamStreamHub(hass, ip)
-        self.stream.set_state_callback(self._publish_stream_state)
+        self.stream = LegacyCamStreamHub(hass, self.ip, self.token)
+        self.stream.set_state_callback(self._publish_runtime_state)
+
+        key = f"{DOMAIN}.{entry.entry_id}"
+        self._recording_store = Store(hass, 1, f"{key}.recording")
+        self._connectivity_store = Store(hass, 1, f"{key}.connectivity")
+        self.connectivity = {"last_online": None, "online_count": 0, "offline_count": 0}
 
         self.motion_detection_enabled = False
         self.motion_detected = False
         self.motion_score = 0
         self.recording_enabled = False
         self.recording_error = ""
+        self.recording_path = None
+        self.legacy_recording_path = None
 
+        self._recording_saved = False
+        self._recording_started_at = None
+        self._recording_lock = asyncio.Lock()
+        self._cancel_timeout = None
         self._motion_task = None
         self._recording_task = None
         self._retention_task = None
-        self._recording_process = None
-        self._recording_started_at = None
         self._motion_flash_owned = False
         self._flash_until = 0
+        self._stopping = False
 
         super().__init__(
             hass,
             logger=_LOGGER,
-            name="legacycam",
+            name=f"LegacyCam {self.ip}",
+            config_entry=entry,
             update_interval=timedelta(seconds=UPDATE_INTERVAL_SECONDS),
+            always_update=False,
         )
 
-    async def async_shutdown(self):
-        await self.async_set_motion_detection_enabled(False)
-        if self.recording_enabled:
+    async def _async_setup(self):
+        if saved := await self._connectivity_store.async_load():
+            self.connectivity.update(saved)
+
+        await self._async_configure_paths()
+        saved = await self._recording_store.async_load()
+        if saved is not None:
+            self._recording_saved = True
+            self.recording_enabled = saved["enabled"]
+            self._recording_started_at = saved.get("started_at")
+            await self._async_apply_deadline()
+
+    async def async_start(self):
+        await self.stream.async_start()
+        self._start_recording()
+        self._retention_task = self._background_task(self._retention_loop(), "retention")
+
+    async def async_shutdown(self, _event=None):
+        if self._stopping:
+            return
+        self._stopping = True
+        async with self._recording_lock:
+            self._clear_deadline()
             await self._cancel_task("_recording_task")
             await self._cancel_task("_retention_task")
-            await self._stop_recording_process()
+        await self.async_set_motion_detection_enabled(False)
         await self.stream.async_stop()
-
-    async def async_start_stream(self):
-        await self.stream.async_start()
+        if self.connectivity["last_online"] is not None:
+            await self._connectivity_store.async_save(dict(self.connectivity))
 
     async def async_options_updated(self):
-        if self.recording_enabled:
+        async with self._recording_lock:
             await self._cancel_task("_recording_task")
-            await self._stop_recording_process()
-            self._recording_task = self.hass.loop.create_task(self._recording_loop())
+            await self._async_configure_paths()
+            await self._async_apply_deadline()
+            self._start_recording()
+            self._publish_runtime_state()
 
-    async def async_set_motion_detection_enabled(self, enabled):
-        enabled = bool(enabled)
+    async def _async_configure_paths(self):
+        def resolve_paths():
+            config_dir = self.hass.config.config_dir
+            previous = self.entry.options.get(
+                "legacy_recording_path", self.entry.options.get(CONF_RECORDING_PATH, LEGACY_RECORDING_PATH)
+            )
+            archive = recording_root(config_dir, previous or LEGACY_RECORDING_PATH)
+            root = recording_root(config_dir, self.entry.options.get(CONF_RECORDING_PATH) or DEFAULT_RECORDING_PATH)
+            if is_public_root(config_dir, root):
+                root = recording_root(config_dir, DEFAULT_RECORDING_PATH)
+            if is_public_root(config_dir, root):
+                raise ValueError("Recording directory resolves to Home Assistant's public www directory")
+            return root / self.entry.entry_id, archive
 
-        if enabled == self.motion_detection_enabled:
-            return
+        self.recording_path, self.legacy_recording_path = await self.hass.async_add_executor_job(resolve_paths)
 
-        self.motion_detection_enabled = enabled
+    def _background_task(self, coroutine, operation):
+        return self.hass.async_create_background_task(coroutine, f"LegacyCam {operation} {self.ip}")
 
-        if enabled:
-            self._motion_task = self.hass.loop.create_task(self._motion_loop())
-        else:
-            await self._cancel_task("_motion_task")
-            self.motion_detected = False
-            self.motion_score = 0
-
-            if self._motion_flash_owned:
-                await self._set_flash(False)
-                self._motion_flash_owned = False
-
-        self._publish_runtime_state()
+    async def async_restore_recording(self, was_enabled):
+        if not self._recording_saved:
+            await self.async_set_recording_enabled(was_enabled)
 
     async def async_set_recording_enabled(self, enabled):
-        enabled = bool(enabled)
-
-        if enabled == self.recording_enabled:
-            return
-
-        self.recording_enabled = enabled
-        self.recording_error = ""
-
-        if enabled:
-            if not shutil.which("ffmpeg"):
-                self.recording_enabled = False
-                self.recording_error = "ffmpeg_not_found"
-                self._publish_runtime_state()
+        async with self._recording_lock:
+            if self._stopping or (enabled == self.recording_enabled and self._recording_saved):
                 return
 
-            self._recording_started_at = time.monotonic()
-            self._recording_task = self.hass.loop.create_task(self._recording_loop())
-            self._retention_task = self.hass.loop.create_task(self._retention_loop())
-        else:
-            self._recording_started_at = None
+            await self._async_save_recording(enabled, time.time() if enabled else None)
+            await self._async_apply_deadline()
             await self._cancel_task("_recording_task")
-            await self._cancel_task("_retention_task")
-            await self._stop_recording_process()
+            self.recording_error = ""
+            self._start_recording()
+            self._publish_runtime_state()
 
+    async def _async_save_recording(self, enabled, started_at):
+        await self._recording_store.async_save({"enabled": enabled, "started_at": started_at})
+        self._recording_saved = True
+        self.recording_enabled = enabled
+        self._recording_started_at = started_at
+
+    def _clear_deadline(self):
+        if self._cancel_timeout is not None:
+            self._cancel_timeout()
+            self._cancel_timeout = None
+
+    async def _async_apply_deadline(self):
+        self._clear_deadline()
+        if not (self.recording_enabled and self.recording_duration_hours and self._recording_started_at):
+            return
+        remaining = self.recording_duration_hours * 3600 - (time.time() - self._recording_started_at)
+        if remaining <= 0:
+            await self._async_save_recording(False, None)
+        else:
+            self._cancel_timeout = async_call_later(self.hass, remaining, self._async_timeout_recording)
+
+    async def _async_timeout_recording(self, _now):
+        async with self._recording_lock:
+            if self._stopping:
+                return
+            await self._async_apply_deadline()
+            if not self.recording_enabled:
+                await self._cancel_task("_recording_task")
+                self.recording_error = ""
+                self._publish_runtime_state()
+
+    def _start_recording(self):
+        if self.recording_enabled and not self._stopping:
+            self._recording_task = self._background_task(self._recording_loop(), "recording")
+
+    async def _recording_loop(self):
+        queue = self.stream.subscribe()
+        try:
+            while self.recording_enabled:
+                try:
+                    ffmpeg = await self.hass.async_add_executor_job(shutil.which, "ffmpeg")
+                    if ffmpeg is None:
+                        raise RuntimeError("FFmpeg was not found on the Home Assistant server")
+                    await record_stream(
+                        self.hass, queue, self.recording_path, ffmpeg,
+                        self.recording_segment_seconds, self._recording_started,
+                    )
+                except Exception as err:
+                    error = str(err) or type(err).__name__
+                    if error != self.recording_error:
+                        _LOGGER.warning("LegacyCam recording %s: %s", self.ip, error)
+                    self.recording_error = error
+                    self._publish_runtime_state()
+                    await asyncio.sleep(10)
+        finally:
+            self.stream.unsubscribe(queue)
+
+    def _recording_started(self):
+        self.recording_error = ""
         self._publish_runtime_state()
 
+    async def _retention_loop(self):
+        while True:
+            try:
+                await self.hass.async_add_executor_job(
+                    prune_clips, self.recording_path, self.recording_retention_hours
+                )
+            except OSError as err:
+                _LOGGER.warning("LegacyCam recording retention %s: %s", self.ip, err)
+            await asyncio.sleep(300)
+
     async def _async_update_data(self):
-        url = endpoint_url(self.ip, ENDPOINT_STATUS)
+        return self._runtime_data()
 
-        try:
-            async with self.session.get(url, timeout=DEFAULT_TIMEOUT) as response:
-                if response.status != 200:
-                    return self._with_runtime_data(self._offline_data())
-
-                payload = await response.json(content_type=None)
-
-                return self._with_runtime_data({
-                    "online": bool(payload.get("online", True)),
-                    "flash": bool(payload.get("flash", False)),
-                    "uptime": payload.get("uptime"),
-                    "version": payload.get("version", ""),
-                    "device": payload.get("device", ""),
-                    "stream_clients": int(payload.get("stream_clients", 0)),
-                    "camera_running": bool(payload.get("camera_running", False)),
-                    "camera_producing_frames": bool(payload.get("camera_producing_frames", False)),
-                })
-        except Exception as err:
-            _LOGGER.debug("LegacyCam status update failed: %s", err)
-            return self._with_runtime_data(self._offline_data())
-
-    def _offline_data(self):
+    def _runtime_data(self):
+        status = self.stream.status
         return {
-            "online": False,
-            "flash": False,
-            "uptime": None,
-            "version": "",
-            "device": "",
-            "stream_clients": 0,
-            "camera_running": False,
-            "camera_producing_frames": False,
-        }
-
-    def _with_runtime_data(self, data):
-        return {
-            **data,
+            "online": self.stream.connected,
+            "flash": bool(status.get("flash")),
+            "uptime": status.get("uptime"),
+            "version": status.get("version"),
+            "stream_clients": status.get("stream_clients", int(self.stream.connected)),
             "motion_detection": self.motion_detection_enabled,
             "motion_detected": self.motion_detected,
             "motion_score": self.motion_score,
@@ -180,315 +243,137 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
             "recording_path": str(self.recording_path),
             "recording_error": self.recording_error,
             "recording_duration_hours": self.recording_duration_hours,
+            "recording_timeout_enabled": self.recording_timeout_enabled,
             "recording_elapsed_seconds": self.recording_elapsed_seconds,
-            "stream_connected": self.stream.connected,
-            "stream_frame_age": self.stream.frame_age,
+            **self.connectivity,
         }
 
     def _publish_runtime_state(self):
-        base = self.data or self._offline_data()
-        self.async_set_updated_data(self._with_runtime_data(base))
+        if self._stopping:
+            return
+        online = self.stream.connected
+        previous = self.connectivity["last_online"]
+        if self.stream.health_known and online != previous and (previous is not None or online):
+            counter = "online_count" if online else "offline_count"
+            self.connectivity[counter] += 1
+            self.connectivity["last_online"] = online
+            self._connectivity_store.async_delay_save(lambda: dict(self.connectivity), 5)
+        self.async_set_updated_data(self._runtime_data())
 
-    def _publish_stream_state(self):
-        base = self.data or self._offline_data()
-        self.async_set_updated_data(self._with_runtime_data({
-            **base,
-            "online": bool(base.get("online")) or self.stream.connected,
-        }))
+    async def async_set_flash(self, enabled):
+        try:
+            await self.stream.async_set_flash(enabled)
+        except (OSError, TimeoutError) as err:
+            raise HomeAssistantError(f"LegacyCam torch: {err or type(err).__name__}") from err
+
+    async def async_set_motion_detection_enabled(self, enabled):
+        if enabled == self.motion_detection_enabled:
+            return
+        self.motion_detection_enabled = enabled
+        if enabled:
+            self._motion_task = self._background_task(self._motion_loop(), "motion")
+        else:
+            await self._cancel_task("_motion_task")
+            self.motion_detected = False
+            self.motion_score = 0
+            if self._motion_flash_owned:
+                with contextlib.suppress(HomeAssistantError):
+                    await self.async_set_flash(False)
+                self._motion_flash_owned = False
+        self._publish_runtime_state()
 
     async def _motion_loop(self):
         previous = None
         last_sample = 0
         queue = self.stream.subscribe()
-
         try:
             while self.motion_detection_enabled:
                 frame = await queue.get()
+                if frame is None:
+                    previous = None
+                    self.motion_detected = False
+                    self.motion_score = 0
+                    self._publish_runtime_state()
+                    continue
                 now = time.monotonic()
                 if now - last_sample < self.motion_sample_interval:
                     continue
-
                 last_sample = now
-                signature = await self.hass.async_add_executor_job(
-                    _frame_signature,
-                    frame,
-                )
-
+                signature = await self.hass.async_add_executor_job(_frame_signature, frame)
                 if signature is None:
                     continue
-
                 if previous is not None:
-                    await self._handle_motion_score(
-                        _frame_difference(previous, signature)
-                    )
-
+                    await self._handle_motion_score(_frame_difference(previous, signature))
                 previous = signature
-        except asyncio.CancelledError:
-            raise
         finally:
             self.stream.unsubscribe(queue)
 
     async def _handle_motion_score(self, score):
-        threshold = self.motion_threshold
-        detected = score >= threshold
+        detected = score >= self.motion_threshold
         changed = detected != self.motion_detected or int(score) != self.motion_score
-
         self.motion_score = int(score)
         self.motion_detected = detected
 
         if detected:
             self._flash_until = time.monotonic() + self.motion_flash_hold_seconds
-
-            if not self._motion_flash_owned and not bool((self.data or {}).get("flash")):
-                await self._set_flash(True)
-                self._motion_flash_owned = True
-
-        if (
-            self._motion_flash_owned
-            and not detected
-            and time.monotonic() >= self._flash_until
-        ):
-            await self._set_flash(False)
-            self._motion_flash_owned = False
+            if self.stream.controls_available and not self._motion_flash_owned and not self.stream.status.get("flash"):
+                with contextlib.suppress(HomeAssistantError):
+                    await self.async_set_flash(True)
+                    self._motion_flash_owned = True
+        elif self._motion_flash_owned and time.monotonic() >= self._flash_until:
+            with contextlib.suppress(HomeAssistantError):
+                await self.async_set_flash(False)
+                self._motion_flash_owned = False
 
         if changed:
             self._publish_runtime_state()
 
-    async def _recording_loop(self):
-        ffmpeg = shutil.which("ffmpeg")
-
-        if not ffmpeg:
-            self.recording_error = "ffmpeg_not_found"
-            self.recording_enabled = False
-            self._publish_runtime_state()
-            return
-
-        while self.recording_enabled:
-            process = None
-            queue = None
-            try:
-                await self.hass.async_add_executor_job(self._ensure_recording_path)
-                await self.hass.async_add_executor_job(self._cleanup_old_recordings)
-
-                output_pattern = str(self.recording_path / "legacycam_%Y%m%d_%H%M%S.mp4")
-                args = [
-                    ffmpeg,
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-f",
-                    "image2pipe",
-                    "-vcodec",
-                    "mjpeg",
-                    "-framerate",
-                    "5",
-                    "-i",
-                    "pipe:0",
-                    "-an",
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "ultrafast",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-g",
-                    str(self.recording_segment_seconds * 5),
-                    "-f",
-                    "segment",
-                    "-segment_time",
-                    str(self.recording_segment_seconds),
-                    "-reset_timestamps",
-                    "1",
-                    "-strftime",
-                    "1",
-                    output_pattern,
-                ]
-
-                self._recording_process = await asyncio.create_subprocess_exec(
-                    *args,
-                    stdin=asyncio.subprocess.PIPE,
-                    stdout=asyncio.subprocess.DEVNULL,
-                    stderr=asyncio.subprocess.DEVNULL,
-                )
-                process = self._recording_process
-                queue = self.stream.subscribe()
-                last_frame_at = 0
-                self.recording_error = ""
-                self._publish_runtime_state()
-
-                while self.recording_enabled:
-                    if self.recording_duration_hours and self.recording_elapsed_seconds >= self.recording_duration_hours * 3600:
-                        self.recording_enabled = False
-                        break
-
-                    if process.returncode is not None:
-                        raise RuntimeError(f"ffmpeg_exited_{process.returncode}")
-
-                    try:
-                        frame = await asyncio.wait_for(queue.get(), timeout=10)
-                    except asyncio.TimeoutError:
-                        continue
-
-                    now = time.monotonic()
-                    if now - last_frame_at < 0.2:
-                        continue
-                    last_frame_at = now
-                    process.stdin.write(frame)
-                    await asyncio.wait_for(process.stdin.drain(), timeout=10)
-
-            except asyncio.CancelledError:
-                raise
-            except Exception as err:
-                _LOGGER.warning("LegacyCam recording failed: %s", err)
-                self.recording_error = str(err) or "recording_failed"
-                self._publish_runtime_state()
-            finally:
-                if queue is not None:
-                    self.stream.unsubscribe(queue)
-                if process is not None:
-                    if process.stdin and not process.stdin.is_closing():
-                        process.stdin.close()
-                    if process.returncode is None:
-                        try:
-                            await asyncio.wait_for(process.wait(), timeout=8)
-                        except asyncio.TimeoutError:
-                            process.terminate()
-                            try:
-                                await asyncio.wait_for(process.wait(), timeout=3)
-                            except asyncio.TimeoutError:
-                                process.kill()
-                                await process.wait()
-                    if self._recording_process is process:
-                        self._recording_process = None
-
-            if not self.recording_enabled:
-                if self.recording_duration_hours and self.recording_elapsed_seconds >= self.recording_duration_hours * 3600:
-                    self.recording_error = ""
-                    self._recording_started_at = None
-                    await self._cancel_task("_retention_task")
-                self._publish_runtime_state()
-                return
-
-            await asyncio.sleep(5)
-
-    async def _retention_loop(self):
-        while self.recording_enabled:
-            try:
-                await self.hass.async_add_executor_job(self._cleanup_old_recordings)
-            except Exception as err:
-                _LOGGER.debug("LegacyCam retention cleanup failed: %s", err)
-
-            await asyncio.sleep(300)
-
-    def _cleanup_old_recordings(self):
-        path = self.recording_path
-        if not path.exists():
-            return
-
-        cutoff = time.time() - (self.recording_retention_hours * 3600)
-
-        for clip in path.glob("legacycam_*.mp4"):
-            with contextlib.suppress(OSError):
-                if clip.stat().st_mtime < cutoff:
-                    clip.unlink()
-
-    def _ensure_recording_path(self):
-        self.recording_path.mkdir(parents=True, exist_ok=True)
-
-    async def _set_flash(self, enabled):
-        path = ENDPOINT_FLASH_ON if enabled else ENDPOINT_FLASH_OFF
-
-        try:
-            async with self.session.get(endpoint_url(self.ip, path), timeout=DEFAULT_TIMEOUT):
-                pass
-
-            base = self.data or self._offline_data()
-            self.async_set_updated_data(self._with_runtime_data({
-                **base,
-                "flash": enabled,
-            }))
-        except Exception as err:
-            _LOGGER.debug("LegacyCam flash update failed: %s", err)
-
     async def _cancel_task(self, attribute):
         task = getattr(self, attribute)
         setattr(self, attribute, None)
-
         if task:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
 
-    async def _stop_recording_process(self):
-        process = self._recording_process
-        self._recording_process = None
-
-        if not process or process.returncode is not None:
-            return
-
-        process.terminate()
-
-        with contextlib.suppress(asyncio.TimeoutError):
-            await asyncio.wait_for(process.wait(), timeout=5)
-            return
-
-        process.kill()
-        await process.wait()
-
     @property
     def recording_segment_seconds(self):
-        return int(self.entry.options.get(
-            CONF_RECORDING_SEGMENT_SECONDS,
-            DEFAULT_RECORDING_SEGMENT_SECONDS,
-        ))
+        return self.entry.options.get(CONF_RECORDING_SEGMENT_SECONDS, DEFAULT_RECORDING_SEGMENT_SECONDS)
+
+    @property
+    def recording_timeout_enabled(self):
+        return self.entry.options.get(
+            CONF_RECORDING_TIMEOUT_ENABLED,
+            bool(self.entry.options.get(CONF_RECORDING_DURATION_HOURS)),
+        )
 
     @property
     def recording_duration_hours(self):
-        return int(self.entry.options.get(
-            CONF_RECORDING_DURATION_HOURS,
-            DEFAULT_RECORDING_DURATION_HOURS,
-        ))
+        if self.recording_timeout_enabled:
+            return self.entry.options.get(CONF_RECORDING_DURATION_HOURS, DEFAULT_RECORDING_DURATION_HOURS)
+        return 0
 
     @property
     def recording_elapsed_seconds(self):
         if self._recording_started_at is None:
             return 0
-        return max(0, int(time.monotonic() - self._recording_started_at))
+        return max(0, int(time.time() - self._recording_started_at))
 
     @property
     def recording_retention_hours(self):
-        return int(self.entry.options.get(
-            CONF_RECORDING_RETENTION_HOURS,
-            DEFAULT_RECORDING_RETENTION_HOURS,
-        ))
-
-    @property
-    def recording_path(self):
-        configured = self.entry.options.get(CONF_RECORDING_PATH, DEFAULT_RECORDING_PATH)
-        expanded = os.path.expanduser(configured)
-
-        if os.path.isabs(expanded):
-            return Path(expanded)
-
-        return Path(self.hass.config.path(expanded))
+        return self.entry.options.get(CONF_RECORDING_RETENTION_HOURS, DEFAULT_RECORDING_RETENTION_HOURS)
 
     @property
     def motion_threshold(self):
-        return int(self.entry.options.get(CONF_MOTION_THRESHOLD, DEFAULT_MOTION_THRESHOLD))
+        return self.entry.options.get(CONF_MOTION_THRESHOLD, DEFAULT_MOTION_THRESHOLD)
 
     @property
     def motion_sample_interval(self):
-        return float(self.entry.options.get(
-            CONF_MOTION_SAMPLE_INTERVAL,
-            DEFAULT_MOTION_SAMPLE_INTERVAL,
-        ))
+        return self.entry.options.get(CONF_MOTION_SAMPLE_INTERVAL, DEFAULT_MOTION_SAMPLE_INTERVAL)
 
     @property
     def motion_flash_hold_seconds(self):
-        return int(self.entry.options.get(
-            CONF_MOTION_FLASH_HOLD_SECONDS,
-            DEFAULT_MOTION_FLASH_HOLD_SECONDS,
-        ))
+        return self.entry.options.get(CONF_MOTION_FLASH_HOLD_SECONDS, DEFAULT_MOTION_FLASH_HOLD_SECONDS)
 
 
 def _frame_signature(frame):

@@ -1,0 +1,65 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect a LegacyCam camera",
+        "description": "Enter the camera's IPv4 address or LAN hostname and the access token from Settings → LegacyCam on the iPhone. Use one Home Assistant entry per camera.",
+        "data": {
+          "name": "Camera name",
+          "ip": "Camera address",
+          "access_token": "Camera access token"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not connect to LegacyCam.",
+      "invalid_auth": "The camera rejected the access token. Check Settings → LegacyCam on the iPhone.",
+      "invalid_address": "Enter an IPv4 address or LAN hostname without a port.",
+      "invalid_token": "Use 16–128 letters, digits, or the characters . _ ~ -.",
+      "already_configured": "This camera is already configured."
+    },
+    "abort": {
+      "already_configured": "This camera is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Camera and recording settings",
+        "description": "Configure this camera's connection, recording and motion detection. Turn recording on or off from its Recording switch. Recording continues across Home Assistant restarts.",
+        "data": {
+          "ip": "Camera address",
+          "access_token": "Camera access token",
+          "recording_segment_seconds": "Recording segment length (seconds)",
+          "recording_timeout_enabled": "Enable recording timeout",
+          "recording_duration_hours": "Recording timeout (hours)",
+          "recording_retention_hours": "Keep recordings for (hours)",
+          "recording_path": "Recording directory",
+          "motion_threshold": "Motion threshold (%)",
+          "motion_sample_interval": "Motion sampling interval (seconds)",
+          "motion_flash_hold_seconds": "Keep torch on after motion (seconds)"
+        },
+        "data_description": {
+          "ip": "IPv4 address or LAN hostname. The camera listens on port 8080.",
+          "access_token": "Enter a new token to replace the saved token. Leave empty to keep it.",
+          "recording_segment_seconds": "Completed clips appear in the LegacyCam sidebar panel.",
+          "recording_timeout_enabled": "Enable automatic recording stop after the configured duration.",
+          "recording_duration_hours": "0 means unlimited. With the timeout disabled, recording continues until the switch is turned off.",
+          "recording_retention_hours": "Applies independently of whether recording is enabled.",
+          "recording_path": "Relative to the Home Assistant configuration directory, or an absolute path. A private subdirectory is used for each camera.",
+          "motion_threshold": "Minimum frame difference needed to detect motion.",
+          "motion_sample_interval": "Analysis runs on the Home Assistant server.",
+          "motion_flash_hold_seconds": "Used only when motion detection controls the torch."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not connect to LegacyCam.",
+      "invalid_auth": "The camera rejected the access token. Check Settings → LegacyCam on the iPhone.",
+      "invalid_address": "Enter an IPv4 address or LAN hostname without a port.",
+      "invalid_token": "Use 16–128 letters, digits, or the characters . _ ~ -.",
+      "already_configured": "This camera is already configured.",
+      "invalid_path": "Choose a directory outside Home Assistant's public www directory."
+    }
+  }
+}

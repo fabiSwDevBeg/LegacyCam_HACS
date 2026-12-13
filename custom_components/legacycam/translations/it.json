@@ -1,0 +1,65 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Collega una telecamera LegacyCam",
+        "description": "Inserisci l’indirizzo IPv4 o il nome di rete della telecamera e il token da Impostazioni → LegacyCam sull’iPhone. Crea una voce di Home Assistant per ogni telecamera.",
+        "data": {
+          "name": "Nome telecamera",
+          "ip": "Indirizzo telecamera",
+          "access_token": "Token di accesso telecamera"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Impossibile raggiungere LegacyCam.",
+      "invalid_auth": "La telecamera ha rifiutato il token. Controlla Impostazioni → LegacyCam sull’iPhone.",
+      "invalid_address": "Inserisci un indirizzo IPv4 o un nome sulla LAN senza porta.",
+      "invalid_token": "Usa 16–128 lettere, cifre o i caratteri . _ ~ -.",
+      "already_configured": "Questa telecamera è già configurata."
+    },
+    "abort": {
+      "already_configured": "Questa telecamera è già configurata."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Impostazioni telecamera e registrazioni",
+        "description": "Configura il collegamento, la registrazione e il rilevamento movimento. Usa l’interruttore Registrazione della telecamera per attivarla o disattivarla. Lo stato viene mantenuto ai riavvii di Home Assistant.",
+        "data": {
+          "ip": "Indirizzo telecamera",
+          "access_token": "Token di accesso telecamera",
+          "recording_segment_seconds": "Durata di ogni clip (secondi)",
+          "recording_timeout_enabled": "Abilita timeout di registrazione",
+          "recording_duration_hours": "Timeout di registrazione (ore)",
+          "recording_retention_hours": "Conserva le registrazioni per (ore)",
+          "recording_path": "Cartella registrazioni",
+          "motion_threshold": "Soglia di movimento (%)",
+          "motion_sample_interval": "Intervallo analisi movimento (secondi)",
+          "motion_flash_hold_seconds": "Durata torcia dopo il movimento (secondi)"
+        },
+        "data_description": {
+          "ip": "Indirizzo IPv4 o nome sulla LAN. La porta della telecamera è 8080.",
+          "access_token": "Inserisci un nuovo token per sostituire quello salvato. Lascia vuoto per mantenerlo.",
+          "recording_segment_seconds": "Le clip chiuse appaiono nel pannello LegacyCam nella barra laterale.",
+          "recording_timeout_enabled": "Ferma automaticamente la registrazione al termine della durata configurata.",
+          "recording_duration_hours": "0 equivale a infinito. Con il timeout disabilitato la registrazione continua finché non spegni l’interruttore.",
+          "recording_retention_hours": "Vale anche quando l’interruttore Registrazione è spento.",
+          "recording_path": "Percorso assoluto o relativo alla configurazione di Home Assistant. Ogni telecamera usa una sottocartella privata.",
+          "motion_threshold": "Differenza minima fra i frame per rilevare movimento.",
+          "motion_sample_interval": "L’analisi gira sul server Home Assistant.",
+          "motion_flash_hold_seconds": "Vale quando la torcia è azionata dal rilevamento movimento."
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Impossibile raggiungere LegacyCam.",
+      "invalid_auth": "La telecamera ha rifiutato il token. Controlla Impostazioni → LegacyCam sull’iPhone.",
+      "invalid_address": "Inserisci un indirizzo IPv4 o un nome sulla LAN senza porta.",
+      "invalid_token": "Usa 16–128 lettere, cifre o i caratteri . _ ~ -.",
+      "already_configured": "Questa telecamera è già configurata.",
+      "invalid_path": "Scegli una cartella fuori dalla directory pubblica www di Home Assistant."
+    }
+  }
+}
