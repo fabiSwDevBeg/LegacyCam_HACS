@@ -23,6 +23,12 @@ from homeassistant.helpers import entity_registry as er
 TOKEN = "legacycam-smoke-test-token"
 
 
+def jpeg_frame(color):
+    image = BytesIO()
+    Image.new("RGB", (32, 24), color).save(image, "JPEG")
+    return image.getvalue()
+
+
 def part(content_type, content):
     return (
         f"--frame\r\nContent-Type: {content_type}\r\nContent-Length: {len(content)}\r\n\r\n".encode()
@@ -32,11 +38,11 @@ def part(content_type, content):
 
 class Camera:
     def __init__(self):
-        image = BytesIO()
-        Image.new("RGB", (32, 24), "red").save(image, "JPEG")
-        self.jpeg = image.getvalue()
+        self.jpeg = jpeg_frame("red")
+        self.illuminated_jpeg = None
         self.active = set()
         self.flash = False
+        self.flash_commands = []
         self.requests = []
         self.max_streams = 0
 
@@ -61,7 +67,8 @@ class Camera:
             writer.write(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: legacycam/1\r\n\r\n")
             self.send_status(writer)
             while True:
-                writer.write(part("image/jpeg", self.jpeg))
+                jpeg = self.illuminated_jpeg if self.flash and self.illuminated_jpeg else self.jpeg
+                writer.write(part("image/jpeg", jpeg))
                 await writer.drain()
                 try:
                     line = await asyncio.wait_for(reader.readline(), timeout=0.2)
@@ -71,6 +78,7 @@ class Camera:
                     return
                 assert line in (b"flash 0\n", b"flash 1\n")
                 self.flash = line == b"flash 1\n"
+                self.flash_commands.append(self.flash)
                 self.send_status(writer, flash_result=True)
         except (OSError, asyncio.IncompleteReadError):
             return
@@ -199,10 +207,30 @@ async def main():
             )
             assert updated["type"] is FlowResultType.CREATE_ENTRY, updated
             await wait_for(lambda: hass.states.get(cam["recording"]).state == "off")
+
+            hass.config_entries.async_update_entry(entry, options={
+                **entry.options, "motion_sample_interval": 0.2, "motion_flash_hold_seconds": 1,
+            })
+            camera.illuminated_jpeg = jpeg_frame("white")
+            await coordinator.async_set_flash(False)
+            camera.flash_commands.clear()
+            await coordinator.async_set_motion_detection_enabled(True)
+            await asyncio.sleep(2.6)
+            still_frame = camera.jpeg
+            camera.jpeg = jpeg_frame("black")
+            await wait_for(lambda: camera.flash)
+            await wait_for(lambda: not camera.flash)
+            await asyncio.sleep(2.6)
+            assert camera.flash_commands == [True, False], camera.flash_commands
+
+            camera.jpeg = still_frame
+            await wait_for(lambda: coordinator.stream.status.get("flash") is True)
+            assert camera.flash_commands == [True, False, True], camera.flash_commands
+            await coordinator.async_set_motion_detection_enabled(False)
             assert camera.max_streams == 1
             assert camera.requests.count(b"/stream") == 3
             assert set(camera.requests) == {b"/stream", b"/ping"}
-            print("Verified authentication, one socket, video fan-out, torch, recording timeout, persistence and playback.")
+            print("Verified one socket, video fan-out, torch, motion after torch changes, recording and playback.")
         finally:
             await hass.async_stop(force=True)
             camera.disconnect()

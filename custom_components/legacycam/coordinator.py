@@ -38,6 +38,7 @@ from .stream import LegacyCamStreamHub
 from .util import configured_ip, configured_token
 
 _LOGGER = logging.getLogger(__name__)
+_FLASH_EXPOSURE_SETTLE_SECONDS = 2
 
 
 class LegacyCamCoordinator(DataUpdateCoordinator):
@@ -70,6 +71,8 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
         self._retention_task = None
         self._motion_flash_owned = False
         self._flash_until = 0
+        self._last_flash_state = None
+        self._motion_settle_until = 0
         self._stopping = False
 
         super().__init__(
@@ -251,6 +254,10 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
     def _publish_runtime_state(self):
         if self._stopping:
             return
+        if (flash := self.stream.status.get("flash")) is not None:
+            if self._last_flash_state is not None and flash != self._last_flash_state:
+                self._motion_settle_until = time.monotonic() + _FLASH_EXPOSURE_SETTLE_SECONDS
+            self._last_flash_state = flash
         online = self.stream.connected
         previous = self.connectivity["last_online"]
         if self.stream.health_known and online != previous and (previous is not None or online):
@@ -285,6 +292,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
     async def _motion_loop(self):
         previous = None
         last_sample = 0
+        settled_after = self._motion_settle_until
         queue = self.stream.subscribe()
         try:
             while self.motion_detection_enabled:
@@ -299,8 +307,16 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
                 if now - last_sample < self.motion_sample_interval:
                     continue
                 last_sample = now
+                # The old exposure is no longer a valid motion baseline after a torch change.
+                settle_until = self._motion_settle_until
+                if settle_until != settled_after:
+                    previous = None
+                    settled_after = settle_until
+                if now < settle_until:
+                    await self._handle_motion_score(0)
+                    continue
                 signature = await self.hass.async_add_executor_job(_frame_signature, frame)
-                if signature is None:
+                if signature is None or settle_until != self._motion_settle_until:
                     continue
                 if previous is not None:
                     await self._handle_motion_score(_frame_difference(previous, signature))
