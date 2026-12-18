@@ -1,10 +1,8 @@
 """Smoke test using Home Assistant Core, FFmpeg and a simulated LegacyCam on localhost."""
 
 import asyncio
-from contextlib import suppress
 from importlib.metadata import version
 from io import BytesIO
-import json
 from pathlib import Path
 import shutil
 import tempfile
@@ -20,13 +18,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
 
-TOKEN = "legacycam-smoke-test-token"
-
-
-def jpeg_frame(color):
-    image = BytesIO()
-    Image.new("RGB", (352, 288), color).save(image, "JPEG")
-    return image.getvalue()
+from simulate_camera import DEFAULT_TOKEN, SimulatedCamera, jpeg_frame
 
 
 def assert_timestamp(frame):
@@ -39,76 +31,6 @@ def assert_timestamp(frame):
         assert image.height * 9 // 10 < top < bottom <= image.height
 
 
-def part(content_type, content):
-    return (
-        f"--frame\r\nContent-Type: {content_type}\r\nContent-Length: {len(content)}\r\n\r\n".encode()
-        + content + b"\r\n"
-    )
-
-
-class Camera:
-    def __init__(self):
-        self.jpeg = jpeg_frame("red")
-        self.illuminated_jpeg = None
-        self.active = set()
-        self.flash = False
-        self.flash_commands = []
-        self.requests = []
-        self.max_streams = 0
-
-    async def handle(self, reader, writer):
-        try:
-            headers = await reader.readuntil(b"\r\n\r\n")
-            method, path, _ = headers.split(b"\r\n")[0].split(b" ")
-            assert method == b"GET"
-            self.requests.append(path)
-            if f"\r\nAuthorization: Bearer {TOKEN}\r\n".encode() not in headers:
-                writer.write(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                await writer.drain()
-                return
-            if path == b"/ping":
-                writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                await writer.drain()
-                return
-
-            assert path == b"/stream"
-            self.active.add(writer)
-            self.max_streams = max(self.max_streams, len(self.active))
-            writer.write(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: legacycam/1\r\n\r\n")
-            self.send_status(writer)
-            while True:
-                jpeg = self.illuminated_jpeg if self.flash and self.illuminated_jpeg else self.jpeg
-                writer.write(part("image/jpeg", jpeg))
-                await writer.drain()
-                try:
-                    line = await asyncio.wait_for(reader.readline(), timeout=0.2)
-                except TimeoutError:
-                    continue
-                if not line:
-                    return
-                assert line in (b"flash 0\n", b"flash 1\n")
-                self.flash = line == b"flash 1\n"
-                self.flash_commands.append(self.flash)
-                self.send_status(writer, flash_result=True)
-        except (OSError, asyncio.IncompleteReadError):
-            return
-        finally:
-            self.active.discard(writer)
-            writer.close()
-            with suppress(OSError):
-                await writer.wait_closed()
-
-    def send_status(self, writer, flash_result=False):
-        status = {
-            "flash": self.flash, "flash_available": True, "flash_result": flash_result, "version": "1.1.0"
-        }
-        writer.write(part("application/json", json.dumps(status).encode()))
-
-    def disconnect(self):
-        for writer in self.active:
-            writer.close()
-
-
 async def wait_for(predicate):
     async with asyncio.timeout(12):
         while not predicate():
@@ -117,7 +39,7 @@ async def wait_for(predicate):
 
 async def main():
     assert (__version__, version("home-assistant-frontend")) == ("2026.12.2", "20261125.5")
-    camera = Camera()
+    camera = SimulatedCamera()
     server = await asyncio.start_server(camera.handle, "127.0.0.1", 8080)
     with tempfile.TemporaryDirectory() as config:
         shutil.copytree(Path(__file__).parents[1] / "custom_components", Path(config) / "custom_components")
@@ -133,7 +55,7 @@ async def main():
             )
             assert result["errors"] == {"base": "invalid_auth"}, result
             result = await hass.config_entries.flow.async_configure(
-                flow["flow_id"], {"name": "Smoke Camera", "ip": "127.0.0.1", "access_token": TOKEN}
+                flow["flow_id"], {"name": "Smoke Camera", "ip": "127.0.0.1", "access_token": DEFAULT_TOKEN}
             )
             assert result["type"] is FlowResultType.CREATE_ENTRY, result
 

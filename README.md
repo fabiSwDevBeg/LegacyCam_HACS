@@ -37,3 +37,24 @@ Use the **Flash** switch to control a supported torch and the **Motion Detection
 - Update the HA integration and the iPhone package together to use authentication and the shared control channel. The old tweak can still be viewed in legacy MJPEG mode with the token empty. Torch control in HA requires the new channel.
 - Existing camera entries and entity IDs carry over. The first run imports the previous HA switch state if one was saved. You can confirm recording is enabled using the camera's **Recording** switch.
 - Old clips stay where they were stored. If present, the panel lists them in a **Previous shared archive**. The old filenames do not identify their camera, so the archive is shown once per legacy folder. Earlier clips under `www/` continue to be reachable via HA's existing `/local/` paths until you move or remove them.
+
+<!-- ha-marketplace:exclude-start -->
+## Tests
+
+Run the same checks as the release workflow with Node.js and Docker. The smoke test starts a temporary Home Assistant instance and a simulated camera, then exercises live video, snapshots, torch control, motion, recordings and the timestamp.
+
+```sh
+bash tests/run-smoke.sh
+```
+
+To use the simulator with an existing Home Assistant instance, install Pillow in your Python environment and run it independently.
+
+```sh
+python3 -m pip install Pillow
+python3 tests/simulate_camera.py --motion
+```
+
+Add the simulated camera in Home Assistant with address `127.0.0.1` and token `legacycam-smoke-test-token` if HA shares the same network environment. For HA on another host or in a container, start the simulator with `--host` set to an interface address HA can reach and use that address in HA. Use `--token` to set a different token. The HA integration connects on port 8080.
+
+The simulator sends JPEG video and accepts torch commands on the authenticated LegacyCam stream. With `--motion`, the scene changes every eight seconds. Leave out `--motion` for a fixed scene.
+<!-- ha-marketplace:exclude-end -->

@@ -18,13 +18,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Check the panel JavaScript
-        run: node --check custom_components/legacycam/frontend/panel.js
-      - name: Smoke test on Home Assistant Core 2026.12.2
-        run: |
-          docker run --rm --network none \
-            --mount "type=bind,source=$PWD,target=/source,readonly" \
-            --entrypoint python ghcr.io/home-assistant/home-assistant:2026.12.2 /source/tests/smoke.py
+      - name: Check the panel and smoke test on Home Assistant Core 2026.12.2
+        run: bash tests/run-smoke.sh
       - name: Package the integration
         run: |
           set -euo pipefail
