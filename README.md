@@ -25,6 +25,7 @@ Use the **Flash** switch to control a supported torch and the **Motion Detection
 
 ## Recordings
 
+- **Show ISO timestamp** adds a small UTC timestamp to the lower-right corner of live video, snapshots and new recordings. It is off by default and can be enabled in the camera's options.
 - Each camera has one **Recording** switch shared by every dashboard and automation. It stays enabled through camera outages, integration reloads and HA restarts. Recording resumes as soon as the camera sends frames again. The switch can be operated while the camera is offline.
 - **Enable recording timeout** defaults to off. When enabled with a positive **Recording timeout (hours)**, it turns off the recording switch after that duration, measured from activation. A value of **0** means unlimited. The start time is kept across restarts. An existing positive duration is carried over as an enabled timeout.
 - **Recording segment length** defaults to 30 seconds. **Keep recordings for** defaults to two hours and applies to completed clips even when recording is disabled. Timeout and retention are independent.

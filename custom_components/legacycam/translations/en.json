@@ -30,6 +30,7 @@
         "data": {
           "ip": "Camera address",
           "access_token": "Camera access token",
+          "show_timestamp": "Show ISO timestamp",
           "recording_segment_seconds": "Recording segment length (seconds)",
           "recording_timeout_enabled": "Enable recording timeout",
           "recording_duration_hours": "Recording timeout (hours)",
@@ -42,6 +43,7 @@
         "data_description": {
           "ip": "IPv4 address or LAN hostname. The camera listens on port 8080.",
           "access_token": "Enter a new token to replace the saved token. Leave empty to keep it.",
+          "show_timestamp": "Show the UTC date and time in the lower-right corner of live video, snapshots and new recordings.",
           "recording_segment_seconds": "Completed clips appear in the LegacyCam sidebar panel.",
           "recording_timeout_enabled": "Enable automatic recording stop after the configured duration.",
           "recording_duration_hours": "0 means unlimited. With the timeout disabled, recording continues until the switch is turned off.",

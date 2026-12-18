@@ -22,6 +22,7 @@ from .const import (
     CONF_RECORDING_RETENTION_HOURS,
     CONF_RECORDING_SEGMENT_SECONDS,
     CONF_RECORDING_TIMEOUT_ENABLED,
+    CONF_SHOW_TIMESTAMP,
     DEFAULT_MOTION_FLASH_HOLD_SECONDS,
     DEFAULT_MOTION_SAMPLE_INTERVAL,
     DEFAULT_MOTION_THRESHOLD,
@@ -46,7 +47,9 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
         self.ip = configured_ip(entry)
         self.token = configured_token(entry)
         self.entry = entry
-        self.stream = LegacyCamStreamHub(hass, self.ip, self.token)
+        self.stream = LegacyCamStreamHub(
+            hass, self.ip, self.token, show_timestamp=entry.options.get(CONF_SHOW_TIMESTAMP, False)
+        )
         self.stream.set_state_callback(self._publish_runtime_state)
 
         key = f"{DOMAIN}.{entry.entry_id}"
@@ -119,6 +122,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
             await self._cancel_task("_recording_task")
             await self._async_configure_paths()
             await self._async_apply_deadline()
+            self.stream.show_timestamp = self.entry.options.get(CONF_SHOW_TIMESTAMP, False)
             self._start_recording()
             self._publish_runtime_state()
 
@@ -293,7 +297,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
         previous = None
         last_sample = 0
         settled_after = self._motion_settle_until
-        queue = self.stream.subscribe()
+        queue = self.stream.subscribe(raw=True)
         try:
             while self.motion_detection_enabled:
                 frame = await queue.get()

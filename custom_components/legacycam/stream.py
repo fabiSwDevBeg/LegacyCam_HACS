@@ -2,6 +2,8 @@
 
 import asyncio
 import contextlib
+from datetime import datetime, timezone
+from io import BytesIO
 import json
 import logging
 import time
@@ -16,10 +18,11 @@ _MAX_PART_BYTES = 2 * 1024 * 1024
 class LegacyCamStreamHub:
     """Own the upstream connection and fan frames out to HA consumers."""
 
-    def __init__(self, hass, ip, token):
+    def __init__(self, hass, ip, token, *, show_timestamp=False):
         self.hass = hass
         self.ip = ip
         self.token = token
+        self.show_timestamp = show_timestamp
         self.status = {}
         self._task = None
         self._writer = None
@@ -27,7 +30,9 @@ class LegacyCamStreamHub:
         self._flash_lock = asyncio.Lock()
         self._flash_reply = None
         self._subscribers = set()
+        self._raw_subscribers = set()
         self._latest_frame = None
+        self._latest_timestamped_frame = None
         self._last_frame_at = None
         self._online = False
         self.health_known = False
@@ -44,10 +49,11 @@ class LegacyCamStreamHub:
     def controls_available(self):
         return self._control and self.status.get("flash_available", False)
 
-    @property
-    def latest_frame(self):
-        if self.frame_age is None or self.frame_age >= _FRAME_STALE_SECONDS:
+    def _fresh_frame(self, *, raw=False):
+        if (age := self.frame_age) is None or age >= _FRAME_STALE_SECONDS:
             return None
+        if self.show_timestamp and not raw:
+            return self._latest_timestamped_frame
         return self._latest_frame
 
     @property
@@ -69,19 +75,22 @@ class LegacyCamStreamHub:
                 await self._task
             self._task = None
         self._subscribers.clear()
+        self._raw_subscribers.clear()
 
-    def subscribe(self):
+    def subscribe(self, *, raw=False):
         queue = asyncio.Queue(maxsize=1)
-        self._subscribers.add(queue)
-        if (frame := self.latest_frame) is not None:
+        subscribers = self._raw_subscribers if raw else self._subscribers
+        subscribers.add(queue)
+        if (frame := self._fresh_frame(raw=raw)) is not None:
             queue.put_nowait(frame)
         return queue
 
     def unsubscribe(self, queue):
         self._subscribers.discard(queue)
+        self._raw_subscribers.discard(queue)
 
     async def async_get_frame(self, timeout=15):
-        if (frame := self.latest_frame) is not None:
+        if (frame := self._fresh_frame()) is not None:
             return frame
         queue = self.subscribe()
         try:
@@ -142,7 +151,7 @@ class LegacyCamStreamHub:
                     async with asyncio.timeout(9):
                         content_type, payload = await _read_part(reader)
                     if content_type == b"image/jpeg":
-                        self._publish_frame(payload)
+                        await self._publish_frame(payload)
                     elif self._control and content_type == b"application/json":
                         self._publish_status(payload, opened_at)
                     last_error = None
@@ -159,6 +168,7 @@ class LegacyCamStreamHub:
                 self.status = {}
                 self._last_frame_at = None
                 self._latest_frame = None
+                self._latest_timestamped_frame = None
                 self._set_online(False)
                 if self._flash_reply is not None and not self._flash_reply.done():
                     self._flash_reply.set_exception(ConnectionError("Camera disconnected"))
@@ -177,18 +187,26 @@ class LegacyCamStreamHub:
             return
         self._online = online
         if not online:
-            self._fan_out(None)
+            self._fan_out(self._subscribers, None)
+            self._fan_out(self._raw_subscribers, None)
         if self._state_callback:
             self._state_callback()
 
-    def _publish_frame(self, frame):
+    async def _publish_frame(self, frame):
         if not frame.startswith(b"\xff\xd8") or not frame.endswith(b"\xff\xd9"):
             raise ValueError("Invalid JPEG part")
+        received_at = time.monotonic()
+        stamped = None
+        if self.show_timestamp:
+            timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+            stamped = await self.hass.async_add_executor_job(_draw_timestamp, frame, timestamp)
         self.health_known = True
         self._latest_frame = frame
-        self._last_frame_at = time.monotonic()
+        self._latest_timestamped_frame = stamped
+        self._last_frame_at = received_at
         self._set_online(True)
-        self._fan_out(frame)
+        self._fan_out(self._subscribers, stamped if self.show_timestamp else frame)
+        self._fan_out(self._raw_subscribers, frame)
 
     def _publish_status(self, payload, opened_at):
         status = json.loads(payload)
@@ -200,15 +218,33 @@ class LegacyCamStreamHub:
         self.status = status
         if status.get("camera_running") is False or time.monotonic() - opened_at >= _FRAME_STALE_SECONDS:
             self.health_known = True
-        self._set_online(self.latest_frame is not None)
+        self._set_online(self._fresh_frame(raw=True) is not None)
         if self._state_callback:
             self._state_callback()
 
-    def _fan_out(self, frame):
-        for queue in self._subscribers:
+    @staticmethod
+    def _fan_out(subscribers, frame):
+        for queue in subscribers:
             if queue.full():
                 queue.get_nowait()
             queue.put_nowait(frame)
+
+
+def _draw_timestamp(frame, timestamp):
+    from PIL import Image, ImageDraw, ImageFont
+
+    with Image.open(BytesIO(frame)) as image:
+        rgb = image.convert("RGB")
+        size = max(2, min(22, image.width // 32, image.height // 4))
+        margin = max(2, size // 3)
+        ImageDraw.Draw(rgb).text(
+            (image.width - margin, image.height - margin), timestamp,
+            font=ImageFont.load_default(size=size), anchor="rb",
+            fill="white", stroke_width=1, stroke_fill="black",
+        )
+        output = BytesIO()
+        rgb.save(output, "JPEG", quality=90)
+        return output.getvalue()
 
 
 async def _read_headers(reader):

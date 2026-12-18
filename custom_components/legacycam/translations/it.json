@@ -30,6 +30,7 @@
         "data": {
           "ip": "Indirizzo telecamera",
           "access_token": "Token di accesso telecamera",
+          "show_timestamp": "Mostra timestamp ISO",
           "recording_segment_seconds": "Durata di ogni clip (secondi)",
           "recording_timeout_enabled": "Abilita timeout di registrazione",
           "recording_duration_hours": "Timeout di registrazione (ore)",
@@ -42,6 +43,7 @@
         "data_description": {
           "ip": "Indirizzo IPv4 o nome sulla LAN. La porta della telecamera è 8080.",
           "access_token": "Inserisci un nuovo token per sostituire quello salvato. Lascia vuoto per mantenerlo.",
+          "show_timestamp": "Mostra data e ora UTC in basso a destra nel live, negli snapshot e nelle nuove registrazioni.",
           "recording_segment_seconds": "Le clip chiuse appaiono nel pannello LegacyCam nella barra laterale.",
           "recording_timeout_enabled": "Ferma automaticamente la registrazione al termine della durata configurata.",
           "recording_duration_hours": "0 equivale a infinito. Con il timeout disabilitato la registrazione continua finché non spegni l’interruttore.",

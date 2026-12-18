@@ -25,8 +25,18 @@ TOKEN = "legacycam-smoke-test-token"
 
 def jpeg_frame(color):
     image = BytesIO()
-    Image.new("RGB", (32, 24), color).save(image, "JPEG")
+    Image.new("RGB", (352, 288), color).save(image, "JPEG")
     return image.getvalue()
+
+
+def assert_timestamp(frame):
+    # The white timestamp is the only bright part of the simulated red frame.
+    with Image.open(BytesIO(frame)) as image:
+        bounds = image.convert("L").point(lambda level: 255 if level > 200 else 0).getbbox()
+        assert bounds is not None, "Missing timestamp"
+        left, top, right, bottom = bounds
+        assert image.width // 2 < left < right <= image.width
+        assert image.height * 9 // 10 < top < bottom <= image.height
 
 
 def part(content_type, content):
@@ -162,6 +172,23 @@ async def main():
                         await coordinator.async_set_flash(True)
                         assert camera.flash
 
+                options = await hass.config_entries.options.async_init(entry.entry_id)
+                updated = await hass.config_entries.options.async_configure(
+                    options["flow_id"], {"show_timestamp": True}
+                )
+                assert updated["type"] is FlowResultType.CREATE_ENTRY, updated
+                await wait_for(lambda: coordinator.stream.show_timestamp)
+                async with client.get(f"/api/camera_proxy/{camera_entity}", headers=auth) as response:
+                    response.raise_for_status()
+                    assert_timestamp(await response.read())
+                async with client.get(f"/api/camera_proxy_stream/{camera_entity}", headers=auth) as response:
+                    response.raise_for_status()
+                    assert await response.content.readline() == b"--frame\r\n"
+                    assert await response.content.readline() == b"Content-Type: image/jpeg\r\n"
+                    _, length = (await response.content.readline()).split(b":", 1)
+                    assert await response.content.readline() == b"\r\n"
+                    assert_timestamp(await response.content.readexactly(int(length)))
+
                 await hass.services.async_call("switch", "turn_on", {"entity_id": cam["recording"]}, blocking=True)
                 assert hass.states.get(cam["recording"]).state == "on"
                 await asyncio.sleep(2)
@@ -177,6 +204,14 @@ async def main():
                 async with client.get(endpoint, params={"start": time.time() - 60, "end": time.time()}, headers=auth) as response:
                     response.raise_for_status()
                     clip = (await response.json())["clips"][0]
+                decoder = await asyncio.create_subprocess_exec(
+                    "ffmpeg", "-v", "error", "-i", str(coordinator.recording_path / clip["name"]),
+                    "-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1",
+                    stdout=asyncio.subprocess.PIPE,
+                )
+                decoded, _ = await decoder.communicate()
+                assert decoder.returncode == 0
+                assert_timestamp(decoded)
                 async with client.get(endpoint, params={"clip": clip["name"]}, headers=auth) as response:
                     response.raise_for_status()
                     signed = (await response.json())["url"]
@@ -230,7 +265,7 @@ async def main():
             assert camera.max_streams == 1
             assert camera.requests.count(b"/stream") == 3
             assert set(camera.requests) == {b"/stream", b"/ping"}
-            print("Verified one socket, video fan-out, torch, motion after torch changes, recording and playback.")
+            print("Verified one socket, video fan-out, torch, motion, recording and timestamps in snapshots, live video and clips.")
         finally:
             await hass.async_stop(force=True)
             camera.disconnect()

@@ -20,6 +20,7 @@ from .const import (
     CONF_RECORDING_RETENTION_HOURS,
     CONF_RECORDING_SEGMENT_SECONDS,
     CONF_RECORDING_TIMEOUT_ENABLED,
+    CONF_SHOW_TIMESTAMP,
     DEFAULT_MOTION_FLASH_HOLD_SECONDS,
     DEFAULT_MOTION_SAMPLE_INTERVAL,
     DEFAULT_MOTION_THRESHOLD,
@@ -111,6 +112,7 @@ class LegacyCamOptionsFlow(config_entries.OptionsFlow):
             data_schema=vol.Schema({
                 vol.Required(CONF_IP, default=values.get(CONF_IP, current_ip)): str,
                 vol.Optional(CONF_ACCESS_TOKEN): _PASSWORD,
+                vol.Required(CONF_SHOW_TIMESTAMP, default=values.get(CONF_SHOW_TIMESTAMP, False)): bool,
                 vol.Required(
                     CONF_RECORDING_SEGMENT_SECONDS,
                     default=values.get(CONF_RECORDING_SEGMENT_SECONDS, DEFAULT_RECORDING_SEGMENT_SECONDS),
