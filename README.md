@@ -10,7 +10,7 @@ The release targets **Home Assistant Core 2026.12.2** and **Frontend 20261125.5*
 1. In Home Assistant, go to **Settings → Marketplace → Add from link**. Add this repository as an integration and install **LegacyCam**. Follow the Marketplace's restart prompt if shown.
 2. Install [LegacyCam Card](https://github.com/fabiSwDevBeg/LegacyCam_HACS_Card) from the Marketplace if you want the dedicated dashboard card.
 
-For manual installation, extract the `legacycam.zip` release into `custom_components/legacycam/` inside the HA configuration directory. The folder should contain `manifest.json`, Python modules, `frontend/` and `translations/`. Restart HA.
+Marketplace installs `custom_components/legacycam/` directly from the selected branch or tag, including the Linux Tuya readers. For manual installation, copy that directory into your HA configuration or extract a tagged release's `legacycam.zip` into `custom_components/legacycam/`. Restart HA.
 <!-- ha-marketplace:exclude-end -->
 
 ## Connect and configure cameras
@@ -37,7 +37,7 @@ Use **Motion Detection** to enable frame analysis on Home Assistant. Configure t
 2. Choose **Tuya Local** in LegacyCam. Enter your Smart Life email, password, calling code and region in the Home Assistant form. The unofficial [Tuya IPC P2P SDK](https://github.com/roquerodrigo/tuya-ipc-p2p-sdk) contacts Smart Life during setup. Home Assistant keeps the account UID and P2P video password in the config entry. The account password and cloud session are discarded. Treat HA configuration backups as sensitive.
 3. Check **Online** and the preview before enabling motion analysis or recording. Authorization alone does not establish video compatibility. LegacyCam uses [tuya-lan](https://github.com/luukvisser/tuya-lan) to negotiate a separate LAN media session with the camera. It never falls back to a cloud video relay. Some firmware needs Internet access after boot, refuses simultaneous connections or does not implement this video protocol. If offline, close the Smart Life viewer and check whether the HA host can receive UDP directly from the camera. Docker NAT may interfere.
 
-The package includes Linux amd64 and arm64 readers for H.264 cameras with Tuya protocol 3.3, 3.4 or 3.5. HEVC and audio are unsupported. For a source checkout, run `bash tuya-video/build.sh` with Go 1.26.2 or newer before packaging. The reader receives credentials over a private pipe. It opens no HTTP server and writes video only to Home Assistant.
+The package includes Linux amd64 and arm64 readers for H.264 cameras with Tuya protocol 3.3, 3.4 or 3.5. HEVC and audio are unsupported. When changing the reader, run `bash tuya-video/build.sh` with Go 1.26.2 or newer and commit the updated files in `custom_components/legacycam/bin/`. The reader receives credentials over a private pipe. It opens no HTTP server and writes video only to Home Assistant.
 
 ## Recordings
 

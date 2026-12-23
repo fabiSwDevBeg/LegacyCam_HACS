@@ -1,7 +1,5 @@
 {
   "name": "LegacyCam",
-  "zip_release": true,
-  "filename": "legacycam.zip",
   "homeassistant": "2026.12.2",
   "render_readme": true
 }

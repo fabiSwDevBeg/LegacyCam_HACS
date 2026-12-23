@@ -18,6 +18,8 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Check Marketplace installation from the committed repository
+        run: bash tests/check-marketplace.sh
       - uses: actions/setup-go@v6
         with:
           go-version-file: tuya-video/go.mod
