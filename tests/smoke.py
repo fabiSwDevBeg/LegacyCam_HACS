@@ -118,7 +118,27 @@ class SourceCamera(ha_camera.Camera):
         return self.url
 
 
-async def check_tuya(hass):
+async def check_options_http(hass, auth, entry, *, try_invalid_url=False):
+    """Use the same schema serialization as the Home Assistant frontend."""
+    async with aiohttp.ClientSession(base_url="http://127.0.0.1:8123", headers=auth) as client:
+        endpoint = "/api/config/config_entries/options/flow"
+        async with client.post(endpoint, json={"handler": entry.entry_id}) as response:
+            assert response.status == 200, await response.text()
+            flow = await response.json()
+        assert flow["step_id"] == "init"
+        sections = {field["name"]: field for field in flow["data_schema"]}
+        assert {"video", "motion", "recording", "overlays"} <= sections.keys()
+        if try_invalid_url:
+            options = {name: {} for name in sections}
+            options["motion"]["detector_url"] = "rtsp://legacycam-detector/detect"
+            async with client.post(f"{endpoint}/{flow['flow_id']}", json=options) as response:
+                assert response.status == 200, await response.text()
+                result = await response.json()
+            assert result["errors"] == {"base": "invalid_detector_url"}
+        hass.config_entries.options.async_abort(flow["flow_id"])
+
+
+async def check_tuya(hass, auth_headers):
     from custom_components.legacycam import config_flow, tuya_video
 
     if (Path(tuya_video.__file__).parent / "bin").is_dir():
@@ -176,6 +196,7 @@ async def check_tuya(hass):
         })
         assert result["type"] is FlowResultType.CREATE_ENTRY, result
         entry = result["result"]
+        await check_options_http(hass, auth_headers, entry)
         assert not {"email", "password", "local_key", "device_id", "host"} & entry.data.keys()
         coordinator = hass.data["legacycam"][entry.entry_id]["coordinator"]
         assert not coordinator.stream._can_stream()
@@ -408,7 +429,7 @@ async def main():
         hass = HomeAssistant(config)
         loader.async_setup(hass)
         hass.config.skip_pip = True
-        assert await bootstrap.async_from_config_dict({"frontend": {}, "recorder": {}}, hass)
+        assert await bootstrap.async_from_config_dict({"frontend": {}, "recorder": {}, "config": {}}, hass)
         await hass.async_start()
         try:
             flow = await start_flow(hass, "iphone")
@@ -446,6 +467,7 @@ async def main():
             credentials = await hass.auth.async_create_refresh_token(user, client_id="http://127.0.0.1:8123/")
             token = hass.auth.async_create_access_token(credentials)
             auth = {"Authorization": f"Bearer {token}"}
+            await check_options_http(hass, auth, entry, try_invalid_url=True)
             async with aiohttp.ClientSession(base_url="http://127.0.0.1:8123") as client:
                 async with client.get("/api/legacycam/panel.js") as response:
                     response.raise_for_status()
@@ -607,7 +629,7 @@ async def main():
             assert camera.requests.count(b"/stream") == 4
             assert set(camera.requests) == {b"/stream", b"/ping"}
             await check_source(hass, auth, camera_entity)
-            await check_tuya(hass)
+            await check_tuya(hass, auth)
             await check_recording_speeds(hass)
             print("Verified one socket, video fan-out, torch, motion, recording and timestamps in snapshots, live video and clips.")
         finally:

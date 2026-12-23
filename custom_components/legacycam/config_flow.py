@@ -1,5 +1,6 @@
 """Camera registration and per-camera recording and motion options."""
 
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 import voluptuous as vol
@@ -336,7 +337,7 @@ class LegacyCamOptionsFlow(config_entries.OptionsFlow):
                 vol.Required("allow_motion_detection", default=values.get("allow_motion_detection", True)): bool,
                 vol.Required("detect_faces", default=values.get("detect_faces", False)): bool,
                 vol.Required("detect_people", default=values.get("detect_people", False)): bool,
-                vol.Required("detector_url", default=values.get("detector_url", DEFAULT_DETECTOR_URL)): vol.Url(),
+                vol.Required("detector_url", default=values.get("detector_url", DEFAULT_DETECTOR_URL)): str,
                 vol.Required(
                     CONF_MOTION_TIMEOUT_ENABLED,
                     default=values.get(CONF_MOTION_TIMEOUT_ENABLED, False),
@@ -363,6 +364,16 @@ class LegacyCamOptionsFlow(config_entries.OptionsFlow):
         )
 
     async def _validate_options(self, values, ip, token, current_ip):
+        detector_url = values.get("detector_url", DEFAULT_DETECTOR_URL).strip()
+        try:
+            url = urlsplit(detector_url)
+            if (url.scheme not in ("http", "https") or not url.hostname or url.username is not None
+                    or url.fragment or url.port == 0 or any(char.isspace() for char in detector_url)):
+                raise ValueError
+        except ValueError:
+            return {"base": "invalid_detector_url"}
+        values["detector_url"] = detector_url
+
         duplicate = ip and any(
             entry.entry_id != self.config_entry.entry_id
             and configured_ip(entry).lower().rstrip(".") == ip

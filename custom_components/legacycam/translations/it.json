@@ -214,7 +214,8 @@
       "invalid_address": "Inserisci un indirizzo IPv4 o un nome sulla LAN senza porta.",
       "invalid_token": "Usa 16–128 lettere, cifre o i caratteri . _ ~ -.",
       "already_configured": "Questa telecamera è già configurata.",
-      "invalid_path": "Scegli una cartella fuori dalla directory pubblica www di Home Assistant."
+      "invalid_path": "Scegli una cartella fuori dalla directory pubblica www di Home Assistant.",
+      "invalid_detector_url": "Inserisci un URL HTTP o HTTPS valido per il servizio di rilevamento, senza credenziali incorporate."
     }
   }
 }

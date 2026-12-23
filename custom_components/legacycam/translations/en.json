@@ -214,7 +214,8 @@
       "invalid_address": "Enter an IPv4 address or LAN hostname without a port.",
       "invalid_token": "Use 16–128 letters, digits, or the characters . _ ~ -.",
       "already_configured": "This camera is already configured.",
-      "invalid_path": "Choose a directory outside Home Assistant's public www directory."
+      "invalid_path": "Choose a directory outside Home Assistant's public www directory.",
+      "invalid_detector_url": "Enter a valid HTTP or HTTPS detector URL without embedded credentials."
     }
   }
 }
