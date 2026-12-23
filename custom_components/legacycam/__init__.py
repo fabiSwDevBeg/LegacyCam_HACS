@@ -48,6 +48,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     await coordinator.async_start()
     try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        coordinator._publish_runtime_state()
     except Exception:
         await coordinator.async_shutdown()
         hass.data[DOMAIN].pop(entry.entry_id, None)

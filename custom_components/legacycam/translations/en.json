@@ -173,20 +173,36 @@
             }
           },
           "motion": {
-            "name": "Motion detection",
+            "name": "Detection",
             "data": {
               "motion_timeout_enabled": "Enable motion sensor timeout",
               "motion_duration_hours": "Motion sensor timeout (hours)",
               "motion_threshold": "Motion threshold (%)",
               "motion_sample_interval": "Motion sampling interval (seconds)",
-              "motion_flash_hold_seconds": "Keep torch on after motion (seconds)"
+              "motion_flash_hold_seconds": "Keep torch on after motion (seconds)",
+              "detect_faces": "Detect faces",
+              "detect_people": "Detect people",
+              "detector_url": "Local detection service URL",
+              "allow_motion_detection": "Allow motion detection"
             },
             "data_description": {
               "motion_timeout_enabled": "Turn off motion detection automatically after the configured duration.",
               "motion_duration_hours": "Time starts when you turn on motion detection and continues across restarts. Set to 0 or disable the timeout for unlimited use.",
               "motion_threshold": "Minimum frame difference needed to detect motion.",
               "motion_sample_interval": "Analysis runs on the Home Assistant server.",
-              "motion_flash_hold_seconds": "Used only when motion detection controls the torch."
+              "motion_flash_hold_seconds": "Used only when motion detection controls the torch.",
+              "detector_url": "Required for faces and people. The service receives JPEG frames from Home Assistant."
+            }
+          },
+          "overlays": {
+            "name": "Video overlays",
+            "data": {
+              "show_motion": "Show motion in live video",
+              "show_faces": "Show faces in live video",
+              "show_people": "Show people in live video",
+              "record_motion": "Include motion overlay in recordings",
+              "record_faces": "Include faces overlay in recordings",
+              "record_people": "Include people overlay in recordings"
             }
           }
         }

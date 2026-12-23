@@ -43,6 +43,8 @@ from .const import (
     DEFAULT_RECORDING_RETENTION_HOURS,
     DEFAULT_RECORDING_SEGMENT_SECONDS,
     DOMAIN,
+    DEFAULT_DETECTOR_URL,
+    OVERLAYS,
     LEGACY_RECORDING_PATH,
     RECORDING_RESOLUTIONS,
     UPDATE_INTERVAL_SECONDS,
@@ -52,6 +54,7 @@ from .recording import is_public_root, prune_clips, record_stream, recording_roo
 from .stream import LegacyCamStreamHub
 from .tuya_video import TuyaStreamHub
 from .util import configured_ip, configured_token
+from .vision import detect_objects
 
 _LOGGER = logging.getLogger(__name__)
 _FLASH_EXPOSURE_SETTLE_SECONDS = 2
@@ -101,6 +104,9 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
         self._active_resolution = None
         self._active_speed = None
         self._retention_task = None
+        self._vision_task = None
+        self._vision_config = None
+        self._vision_lock = asyncio.Lock()
         self._motion_flash_owned = False
         self._flash_until = 0
         self._last_flash_state = None
@@ -140,7 +146,10 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
             await self._async_apply_deadline()
 
     async def async_start(self):
+        await self._async_update_vision()
         await self.stream.async_start()
+        if not self.motion_detection_allowed and self.motion_detection_enabled:
+            await self._async_save_motion(None)
         if self.motion_detection_enabled:
             self._motion_task = self._background_task(self._motion_loop(), "motion")
         self._start_recording()
@@ -157,14 +166,39 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
         async with self._motion_lock:
             self._clear_motion_deadline()
             await self._async_stop_motion()
+        async with self._vision_lock:
+            await self._cancel_task("_vision_task")
         await self.stream.async_stop()
         if self.connectivity["last_online"] is not None:
             await self._connectivity_store.async_save(dict(self.connectivity))
 
+    async def _async_update_vision(self):
+        async with self._vision_lock:
+            if self._stopping:
+                return
+            options = self.entry.options
+            kinds = tuple(kind for kind in ("faces", "people") if options.get(f"detect_{kind}"))
+            config = options.get("detector_url", DEFAULT_DETECTOR_URL), self.rotation, kinds
+            if config != self._vision_config:
+                await self._cancel_task("_vision_task")
+                self._vision_config = config
+                if kinds:
+                    self._vision_task = self._background_task(
+                        detect_objects(self.stream, config[0], kinds), "vision"
+                    )
+            self.stream.set_overlays(
+                frozenset(kind for kind in OVERLAYS if options.get(f"show_{kind}")),
+                frozenset(kind for kind in OVERLAYS if options.get(f"record_{kind}")),
+            )
+
     async def async_options_updated(self):
+        await self._async_update_vision()
         async with self._motion_lock:
             if self._stopping:
                 return
+            if not self.motion_detection_allowed and self.motion_detection_enabled:
+                await self._async_save_motion(None)
+                await self._async_stop_motion()
             await self._async_apply_motion_deadline()
         async with self._recording_lock:
             previous_path = self.recording_path
@@ -260,7 +294,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
             self._recording_task = self._background_task(self._recording_loop(), "recording")
 
     async def _recording_loop(self):
-        queue = self.stream.subscribe()
+        queue = self.stream.subscribe(recording=True)
         try:
             while self.recording_enabled:
                 try:
@@ -351,6 +385,8 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
 
     async def async_set_motion_detection_enabled(self, enabled):
         async with self._motion_lock:
+            if enabled and not self.motion_detection_allowed:
+                raise HomeAssistantError("Motion detection is disabled in the camera options")
             if self._stopping or enabled == self.motion_detection_enabled:
                 return
             await self._async_save_motion(time.time() if enabled else None)
@@ -506,6 +542,10 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
     @property
     def recording_retention_hours(self):
         return self.entry.options.get(CONF_RECORDING_RETENTION_HOURS, DEFAULT_RECORDING_RETENTION_HOURS)
+
+    @property
+    def motion_detection_allowed(self):
+        return self.entry.options.get("allow_motion_detection", True)
 
     @property
     def motion_detection_enabled(self):

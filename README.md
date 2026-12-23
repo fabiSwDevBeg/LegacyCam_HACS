@@ -23,7 +23,7 @@ In HA, go to **Settings → Devices & services → Add integration → LegacyCam
 
 In the LegacyCam Card editor, select the **new** camera and the **Online**, **Motion Detection** and **Recording** entities from the same device. Leave **Flash** empty for an existing HA camera. Open **Settings → Devices & services → LegacyCam → Configure** to adjust the motion and recording options per device.
 
-For existing cameras LegacyCam tries the stream URL provided by HA (RTSP or HTTP, including TLS) using PyAV, at up to five frames per second. It falls back to HA images when needed. **Snapshot interval** defaults to one second while viewing, analyzing or recording and five seconds when idle. Cached images or a slow source limit the effective frame rate. A cloud camera may still need Internet access. Use a local source for offline operation. Recordings contain video only.
+For each configured camera, LegacyCam has one upstream reader. It shares the received frames with every LegacyCam dashboard viewer, snapshot, motion or vision detector, and recording. A supported RTSP or HTTP URL is read by one PyAV worker and retried after disconnection. For an entity with no stream URL, one worker polls the entity's snapshot API. Use the LegacyCam entity across all dashboards and automations so they share that reader. Opening the original camera directly in another client or configuring the same physical camera through separate source entries can create additional connections.
 
 The **Online** binary sensor turns on when HA receives fresh frames. It turns off if the feed disconnects, stalls or the iPhone camera is disabled. The **Online Events** and **Offline Events** sensors keep a persistent count of transitions per camera. Open the **Online** sensor's History in Home Assistant or select **Connectivity history** in the **LegacyCam** panel. Home Assistant Recorder controls the history retention. The first successful feed counts as an online event.
 
@@ -46,7 +46,11 @@ The package includes Linux amd64 and arm64 readers for H.264 cameras with Tuya p
 
 Set the camera's clockwise rotation under **Configure → Video**. LegacyCam rotates the live feed, snapshots and new recordings before drawing the ISO timestamp. In the LegacyCam sidebar, use **Rotation preview** on the camera to compare angles. If you are moving an existing dashboard rotation to the integration, set the card's `rotation` to `0` once the angle is saved in LegacyCam. A nonzero card rotation adds a display-only rotation.
 
-With the timestamp enabled, a red dot appears before it while motion is detected. For history cards and Companion App notifications, see the [included templates](custom_components/legacycam/templates/README.md).
+Under **Detection**, allow motion detection and enable the **Motion Detection** switch when you want frame comparison. Face and person detection use the optional local OpenCV service. It receives samples from Home Assistant's existing reader, at most one frame per second per camera. It locates faces and people without matching identities. [Detector setup](detector/README.md)
+
+Under **Video overlays**, independently select what to show live and what to include in new recordings. Motion uses an ochre border, faces use cyan boxes, and people use green boxes. Each indicator works with either timestamp setting. The card exposes the three live visibility switches for the selected camera, shared across its dashboard views.
+
+Use the included examples for history cards and Companion App notifications. [Motion templates](custom_components/legacycam/templates/README.md)
 
 ## Recordings
 

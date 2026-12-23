@@ -137,8 +137,8 @@ async def record_stream(
             if now >= next_frame_at:
                 next_frame_at = now + 0.19
                 process.stdin.write(frame)
-                await asyncio.wait_for(process.stdin.drain(), timeout=10)
                 sent = True
+                await asyncio.wait_for(process.stdin.drain(), timeout=10)
             try:
                 async with asyncio.timeout(min(10, max(0, deadline - time.monotonic()))):
                     frame = await frames.get()

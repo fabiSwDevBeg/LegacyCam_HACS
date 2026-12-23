@@ -85,11 +85,13 @@ async def start_flow(hass, mode):
 
 
 async def configure_options(hass, flow, values):
-    fields = {"connection": {}, "video": {}, "recording": {}, "motion": {}}
+    fields = {"connection": {}, "video": {}, "recording": {}, "motion": {}, "overlays": {}}
     for key, value in values.items():
-        if key.startswith("recording_"):
+        if key.startswith(("show_", "record_")) and key != "show_timestamp":
+            group = "overlays"
+        elif key.startswith("recording_"):
             group = "recording"
-        elif key.startswith("motion_"):
+        elif key.startswith(("motion_", "detect_")) or key in ("detector_url", "allow_motion_detection"):
             group = "motion"
         elif key in ("rotation", "show_timestamp"):
             group = "video"
@@ -145,7 +147,7 @@ async def check_tuya(hass):
     # Simulate the LAN helper's stdout with a local H.264 encoder. No cloud login or live keys.
     helper = Path(hass.config.config_dir) / "fake-reader"
     helper.write_text(
-        "#!/bin/sh\ncat >/dev/null\nexec ffmpeg -v error -re -f lavfi -i color=red:s=320x240:r=8 "
+        '#!/bin/sh\nprintf "session\\n" >> "$0.sessions"\ncat >/dev/null\nexec ffmpeg -v error -re -f lavfi -i color=red:s=320x240:r=8 '
         "-c:v libx264 -tune zerolatency -f h264 pipe:1\n"
     )
     helper.chmod(0o700)
@@ -184,6 +186,17 @@ async def check_tuya(hass):
         assert hass.states.get(camera).attributes["night_vision_entity"] == night.entity_id
         with Image.open(BytesIO(await coordinator.stream.async_get_frame())) as image:
             assert image.getpixel((0, 0))[0] > 230
+        await coordinator.async_set_motion_detection_enabled(True)
+        await coordinator.async_set_recording_enabled(True)
+        viewer_one = coordinator.stream.subscribe()
+        viewer_two = coordinator.stream.subscribe()
+        try:
+            assert await viewer_one.get() and await viewer_two.get()
+            assert helper.with_suffix(".sessions").read_text().splitlines() == ["session"]
+        finally:
+            coordinator.stream.unsubscribe(viewer_one)
+            coordinator.stream.unsubscribe(viewer_two)
+        await coordinator.async_set_recording_enabled(False)
         options = await hass.config_entries.options.async_init(entry.entry_id)
         await configure_options(hass, options, {"motion_duration_hours": 3})
         assert not {"ip", "access_token", "motion_flash_hold_seconds", "snapshot_interval"} & entry.options.keys()
@@ -251,6 +264,7 @@ async def check_source(hass, auth, iphone):
             await asyncio.sleep(0.5)
             source.jpeg = jpeg_frame("black")
             await wait_for(lambda: hass.states.get(detected).state == "on")
+            await wait_for(lambda: any(coordinator.recording_path.glob("*.mp4.part")))
             started = coordinator._recording_started_at
             recording_task = coordinator._recording_task
             options = await hass.config_entries.options.async_init(entry.entry_id)
@@ -264,7 +278,7 @@ async def check_source(hass, auth, iphone):
             )
             await wait_for(lambda: hass.states.get(cam["recording"]).attributes.get("max_resolution") == "144p")
             assert coordinator._recording_started_at == started
-            assert coordinator._recording_task is not recording_task
+            await wait_for(lambda: coordinator._recording_task not in (None, recording_task))
             original, = coordinator.recording_path.glob("*.mp4")
             assert original.name.endswith("_●.mp4")
             endpoint = f"/api/legacycam/recordings/{entry.entry_id}/camera"
@@ -298,7 +312,29 @@ async def check_source(hass, auth, iphone):
             source.async_write_ha_state()
             await wait_for(lambda: coordinator.stream.connected)
     # A stream-only source must work without the snapshot endpoint.
+    original_connections = 0
+
+    from aiohttp import web
+
+    vision_requests = []
+
+    async def fake_detector(request):
+        assert request.query["kinds"] == "faces,people"
+        assert (await request.read()).startswith(b"\xff\xd8")
+        vision_requests.append(True)
+        return web.json_response({"faces": [[0.1, 0.1, 0.5, 0.5]], "people": [[0.5, 0.3, 0.8, 0.8]]})
+
+    app = web.Application()
+    app.router.add_post("/detect", fake_detector)
+    detector = web.AppRunner(app)
+    await detector.setup()
+    site = web.TCPSite(detector, "127.0.0.1", 0)
+    await site.start()
+    port = detector.addresses[0][1]
+
     async def serve_video(reader, writer):
+        nonlocal original_connections
+        original_connections += 1
         try:
             await reader.readuntil(b"\r\n\r\n")
             writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\n\r\n")
@@ -311,7 +347,8 @@ async def check_source(hass, auth, iphone):
         finally:
             writer.close()
 
-    async with await asyncio.start_server(serve_video, "127.0.0.1", 0) as server:
+    server = await asyncio.start_server(serve_video, "127.0.0.1", 0)
+    try:
         source.url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/video"
         source.jpeg = None
         await hass.config_entries.async_reload(entry.entry_id)
@@ -322,8 +359,44 @@ async def check_source(hass, auth, iphone):
         await wait_for(lambda: coordinator.stream.connected)
         with Image.open(BytesIO(await coordinator.stream.async_get_frame())) as image:
             assert image.getpixel((0, 0))[2] > 230
+        options = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await configure_options(hass, options, {
+            "detector_url": f"http://127.0.0.1:{port}/detect",
+            "detect_faces": True, "detect_people": True,
+            "show_faces": True, "record_people": True,
+        })
+        assert result["type"] is FlowResultType.CREATE_ENTRY, result
+        await wait_for(lambda: bool(coordinator.stream.detections.get("faces")))
+        await coordinator.async_set_motion_detection_enabled(True)
+        await coordinator.async_set_recording_enabled(True)
+        async with aiohttp.ClientSession(base_url="http://127.0.0.1:8123", headers=auth) as client:
+            async with (
+                client.get(f"/api/camera_proxy_stream/{camera}") as first,
+                client.get(f"/api/camera_proxy_stream/{camera}") as second,
+            ):
+                assert await first.content.readline() == await second.content.readline() == b"--frame\r\n"
+                assert original_connections == 1
+                assert vision_requests
+                def pixel(frame, x, y):
+                    with Image.open(BytesIO(frame)) as image:
+                        return image.getpixel((x, y))
+                await asyncio.sleep(.4)
+                live = coordinator.stream._fresh_frame()
+                saved = coordinator.stream._fresh_frame(recording=True)
+                assert live != saved
+                assert pixel(live, 35, 29)[1] > 100  # Cyan face rectangle.
+                assert pixel(saved, 35, 29)[1] < 60
+                assert pixel(saved, 220, 86)[1] > 100  # Green person rectangle.
+                assert pixel(live, 220, 86)[1] < 60
+
+        await coordinator.async_set_recording_enabled(False)
         assert await hass.config_entries.async_unload(entry.entry_id)
-    print("Verified HA source, card feed, motion, recording, retention and reconnect.")
+    finally:
+        server.close()
+        server.close_clients()
+        await server.wait_closed()
+        await detector.cleanup()
+    print("Verified one HA source connection with two viewers, recording, motion and vision overlays.")
 
 
 async def main():
@@ -351,11 +424,11 @@ async def main():
             from custom_components.legacycam.stream import _render_frame
 
             for motion in (False, True):
-                sample = _render_frame(jpeg_frame("black"), 90, "2026-12-23T12:00:00Z", motion)
+                sample = _render_frame(jpeg_frame("black"), 90, None if motion else "2026-12-23T12:00:00Z", motion)
                 with Image.open(BytesIO(sample)) as image:
                     assert image.size == (288, 352)
-                    red_dot = any(r > 140 and g < 95 and b < 95 for r, g, b in image.getdata())
-                    assert red_dot is motion
+                    r, g, b = image.getpixel((1, 100))
+                    assert (r > 140 and g > 110 and b < 100) is motion
                 if not motion:
                     assert_timestamp(sample)
             entry = result["result"]

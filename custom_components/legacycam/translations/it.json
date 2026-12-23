@@ -173,20 +173,36 @@
             }
           },
           "motion": {
-            "name": "Rilevamento movimento",
+            "name": "Rilevamento",
             "data": {
               "motion_timeout_enabled": "Abilita timeout del sensore di movimento",
               "motion_duration_hours": "Timeout del sensore di movimento (ore)",
               "motion_threshold": "Soglia di movimento (%)",
               "motion_sample_interval": "Intervallo analisi movimento (secondi)",
-              "motion_flash_hold_seconds": "Durata torcia dopo il movimento (secondi)"
+              "motion_flash_hold_seconds": "Durata torcia dopo il movimento (secondi)",
+              "detect_faces": "Rileva volti",
+              "detect_people": "Rileva persone",
+              "detector_url": "URL del servizio di rilevamento locale",
+              "allow_motion_detection": "Consenti rilevamento movimento"
             },
             "data_description": {
               "motion_timeout_enabled": "Disattiva automaticamente il rilevamento del movimento dopo la durata impostata.",
               "motion_duration_hours": "Il tempo parte dall’attivazione del rilevamento e prosegue anche dopo un riavvio. Con 0 o con il timeout disabilitato non c’è limite di tempo.",
               "motion_threshold": "Differenza minima fra i frame per rilevare movimento.",
               "motion_sample_interval": "L’analisi gira sul server Home Assistant.",
-              "motion_flash_hold_seconds": "Vale quando la torcia è azionata dal rilevamento movimento."
+              "motion_flash_hold_seconds": "Vale quando la torcia è azionata dal rilevamento movimento.",
+              "detector_url": "Richiesto per volti e persone. Il servizio riceve fotogrammi JPEG da Home Assistant."
+            }
+          },
+          "overlays": {
+            "name": "Indicatori video",
+            "data": {
+              "show_motion": "Mostra movimento in diretta",
+              "show_faces": "Mostra volti in diretta",
+              "show_people": "Mostra persone in diretta",
+              "record_motion": "Salva indicatore movimento nelle registrazioni",
+              "record_faces": "Salva indicatore volti nelle registrazioni",
+              "record_people": "Salva indicatore persone nelle registrazioni"
             }
           }
         }

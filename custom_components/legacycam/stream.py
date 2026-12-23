@@ -25,6 +25,10 @@ class LegacyCamStreamHub:
         self.show_timestamp = show_timestamp
         self.rotation = 0
         self.motion_detected = False
+        self.live_overlays = frozenset()
+        self.recording_overlays = frozenset()
+        self.detections = {}
+        self.detections_at = 0
         self.status = {}
         self._task = None
         self._writer = None
@@ -33,10 +37,13 @@ class LegacyCamStreamHub:
         self._flash_reply = None
         self._subscribers = set()
         self._raw_subscribers = set()
+        self._recording_subscribers = set()
         self._latest_frame = None
         self._latest_display_frame = None
+        self._latest_recording_frame = None
         self._last_frame_at = None
         self._online = False
+        self.connection_generation = 0
         self.health_known = False
         self._state_callback = None
 
@@ -51,10 +58,12 @@ class LegacyCamStreamHub:
     def controls_available(self):
         return self._control and self.status.get("flash_available", False)
 
-    def _fresh_frame(self, *, raw=False):
+    def _fresh_frame(self, *, raw=False, recording=False):
         if (age := self.frame_age) is None or age >= _FRAME_STALE_SECONDS:
             return None
-        return self._latest_frame if raw else self._latest_display_frame
+        if raw:
+            return self._latest_frame
+        return self._latest_recording_frame if recording else self._latest_display_frame
 
     @property
     def frame_age(self):
@@ -76,18 +85,20 @@ class LegacyCamStreamHub:
             self._task = None
         self._subscribers.clear()
         self._raw_subscribers.clear()
+        self._recording_subscribers.clear()
 
-    def subscribe(self, *, raw=False):
+    def subscribe(self, *, raw=False, recording=False):
         queue = asyncio.Queue(maxsize=1)
-        subscribers = self._raw_subscribers if raw else self._subscribers
+        subscribers = self._raw_subscribers if raw else (self._recording_subscribers if recording else self._subscribers)
         subscribers.add(queue)
-        if (frame := self._fresh_frame(raw=raw)) is not None:
+        if (frame := self._fresh_frame(raw=raw, recording=recording)) is not None:
             queue.put_nowait(frame)
         return queue
 
     def unsubscribe(self, queue):
         self._subscribers.discard(queue)
         self._raw_subscribers.discard(queue)
+        self._recording_subscribers.discard(queue)
 
     async def async_get_frame(self, timeout=15):
         if (frame := self._fresh_frame()) is not None:
@@ -186,10 +197,14 @@ class LegacyCamStreamHub:
         if online == self._online:
             return
         self._online = online
+        self.connection_generation += 1
         if not online:
             self.motion_detected = False
             self._fan_out(self._subscribers, None)
             self._fan_out(self._raw_subscribers, None)
+            self._fan_out(self._recording_subscribers, None)
+            self.detections.clear()
+            self.detections_at = 0
         if self._state_callback:
             self._state_callback()
 
@@ -197,32 +212,54 @@ class LegacyCamStreamHub:
         if not frame.startswith(b"\xff\xd8") or not frame.endswith(b"\xff\xd9"):
             raise ValueError("Invalid JPEG part")
         received_at = time.monotonic()
-        orientation = self.rotation, self.show_timestamp
-        rendered = await self.async_render_frame(frame, self.rotation)
+        orientation = self.rotation, self.show_timestamp, self.live_overlays, self.recording_overlays
+        live = self._active_overlays(self.live_overlays)
+        recording = self._active_overlays(self.recording_overlays)
+        rendered, recorded = await self._render_variants(frame, self.rotation, live, recording)
         self.health_known = True
         self._latest_frame = frame
         self._last_frame_at = received_at
         self._set_online(True)
-        if orientation == (self.rotation, self.show_timestamp):
+        if orientation == (self.rotation, self.show_timestamp, self.live_overlays, self.recording_overlays):
             self._latest_display_frame = rendered
+            self._latest_recording_frame = recorded
             self._fan_out(self._subscribers, rendered)
+            self._fan_out(self._recording_subscribers, recorded)
         self._fan_out(self._raw_subscribers, frame)
 
-    def set_orientation(self, rotation, show_timestamp):
-        if (rotation, show_timestamp) != (self.rotation, self.show_timestamp):
-            self._latest_display_frame = None
-        self.rotation = rotation
-        self.show_timestamp = show_timestamp
+    def _active_overlays(self, enabled):
+        boxes = ()
+        if time.monotonic() - self.detections_at < 2.5:
+            boxes = tuple((kind, box) for kind in sorted(enabled) for box in self.detections.get(kind, ()))
+        return self.motion_detected and "motion" in enabled, boxes
 
-    async def async_render_frame(self, frame, rotation):
-        if not rotation and not self.show_timestamp:
-            return frame
+    async def _render_variants(self, frame, rotation, live, recording):
         timestamp = None
         if self.show_timestamp:
             timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        if not rotation and not timestamp and not any(live) and not any(recording):
+            return frame, frame
         return await self.hass.async_add_executor_job(
-            _render_frame, frame, rotation, timestamp, self.motion_detected,
+            _render_variants, frame, rotation, timestamp, live, recording,
         )
+
+    def set_orientation(self, rotation, show_timestamp):
+        if (rotation, show_timestamp) != (self.rotation, self.show_timestamp):
+            self._latest_display_frame = self._latest_recording_frame = None
+        self.rotation = rotation
+        self.show_timestamp = show_timestamp
+
+    def set_overlays(self, live, recording):
+        if (live, recording) != (self.live_overlays, self.recording_overlays):
+            self._latest_display_frame = self._latest_recording_frame = None
+        self.live_overlays, self.recording_overlays = live, recording
+
+    async def async_render_frame(self, frame, rotation):
+        overlays = self._active_overlays(self.live_overlays)
+        if rotation != self.rotation:
+            overlays = overlays[0], ()
+        rendered, _ = await self._render_variants(frame, rotation, overlays, overlays)
+        return rendered
 
     def _publish_status(self, payload, opened_at):
         status = json.loads(payload)
@@ -246,31 +283,45 @@ class LegacyCamStreamHub:
             queue.put_nowait(frame)
 
 
-def _render_frame(frame, rotation, timestamp, motion):
+def _render_variants(frame, rotation, timestamp, live, recording):
+    rendered = _render_frame(frame, rotation, timestamp, *live)
+    if live == recording:
+        return rendered, rendered
+    return rendered, _render_frame(frame, rotation, timestamp, *recording)
+
+
+def _render_frame(frame, rotation, timestamp, motion, boxes=()):
     from PIL import Image, ImageDraw, ImageFont
+
+    if not rotation and not timestamp and not motion and not boxes:
+        return frame
 
     with Image.open(BytesIO(frame)) as image:
         rgb = image.convert("RGB")
+        line = max(2, min(rgb.size) // 95)
         if rotation:
             rgb = rgb.transpose({
                 90: Image.Transpose.ROTATE_270,
                 180: Image.Transpose.ROTATE_180,
                 270: Image.Transpose.ROTATE_90,
             }[rotation])
+        draw = ImageDraw.Draw(rgb)
+        for kind, (x1, y1, x2, y2) in boxes:
+            draw.rectangle(
+                (round(x1 * (rgb.width - 1)), round(y1 * (rgb.height - 1)),
+                 round(x2 * (rgb.width - 1)), round(y2 * (rgb.height - 1))),
+                outline="#4bdcff" if kind == "faces" else "#52df81", width=line,
+            )
+        if motion:
+            draw.rectangle((0, 0, rgb.width - 1, rgb.height - 1), outline="#d4a017", width=line)
         if timestamp:
             size = max(2, min(22, rgb.width // 32, rgb.height // 4))
-            margin = max(2, size // 3)
-            draw = ImageDraw.Draw(rgb)
-            font = ImageFont.load_default(size=size)
-            position = (rgb.width - margin, rgb.height - margin)
-            draw.text(position, timestamp, font=font, anchor="rb", fill="white",
-                      stroke_width=1, stroke_fill="black")
-            if motion:
-                left, top, _, bottom = draw.textbbox(position, timestamp, font=font, anchor="rb")
-                radius = max(2, size // 5)
-                x, y = left - radius - margin, (top + bottom) // 2
-                draw.ellipse((x - radius, y - radius, x + radius, y + radius),
-                             fill="#ff3434", outline="black")
+            margin = max(line + 2, size // 3)
+            draw.text(
+                (rgb.width - margin, rgb.height - margin), timestamp,
+                font=ImageFont.load_default(size=size), anchor="rb", fill="white",
+                stroke_width=1, stroke_fill="black",
+            )
         output = BytesIO()
         rgb.save(output, "JPEG", quality=90)
         return output.getvalue()

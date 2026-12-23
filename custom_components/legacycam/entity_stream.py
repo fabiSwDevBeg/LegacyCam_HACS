@@ -7,7 +7,6 @@ import time
 
 from homeassistant.components import camera
 from homeassistant.const import STATE_OFF, STATE_UNAVAILABLE
-from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 
 from .const import CONF_SNAPSHOT_INTERVAL, CONF_SOURCE_CAMERA, DEFAULT_SNAPSHOT_INTERVAL, DOMAIN
@@ -87,14 +86,8 @@ class CameraEntityStreamHub(LegacyCamStreamHub):
             await self.hass.async_add_executor_job(frames.close)
 
     async def _snapshot(self, source):
-        try:
-            image = await camera.async_get_image(self.hass, source, timeout=6)
-            content = image.content
-        except (HomeAssistantError, NotImplementedError, TimeoutError):
-            # Some integrations only expose the Home Assistant stream provider.
-            entity = camera.get_camera_from_entity_id(self.hass, source)
-            async with asyncio.timeout(6):
-                content = await camera.async_get_stream_image(entity)
+        image = await camera.async_get_image(self.hass, source, timeout=6)
+        content = image.content
         if not content:
             raise ValueError("No image")
         frame = await self.hass.async_add_executor_job(_jpeg, content)
@@ -108,41 +101,41 @@ class CameraEntityStreamHub(LegacyCamStreamHub):
         self._set_online(False)
 
     async def _run(self):
-        next_video_attempt = 0
         retry = 1
+        source = None
+        use_snapshots = False
         try:
             while True:
-                source = self.entity_id
+                current = self.entity_id
+                if current != source:
+                    source, use_snapshots = current, False
                 if not self._available(source):
                     self._offline()
-                    next_video_attempt = 0
+                    use_snapshots = False
                     retry = 1
                     await asyncio.sleep(2)
                     continue
-                if time.monotonic() >= next_video_attempt:
-                    try:
+                try:
+                    if not use_snapshots:
                         async with asyncio.timeout(6):
                             url = await camera.async_get_stream_source(self.hass, source)
-                        if url and url.startswith(("rtsp://", "rtsps://", "http://", "https://")):
+                        if url:
+                            if not url.startswith(("rtsp://", "rtsps://", "http://", "https://")):
+                                raise ValueError("Unsupported stream protocol")
                             await self._read_video(source, url)
                             continue
-                    except Exception as err:
-                        # Camera URLs and exception messages may contain credentials.
-                        _LOGGER.debug("Using snapshots for %s (%s)", source, type(err).__name__)
-                    next_video_attempt = time.monotonic() + 300
-                try:
+                        use_snapshots = True
                     await self._snapshot(source)
                 except Exception as err:
+                    # Camera URLs and exception messages may contain credentials.
                     if retry == 1:
-                        _LOGGER.warning("No image from %s (%s), retrying", source, type(err).__name__)
+                        _LOGGER.warning("LegacyCam source %s unavailable (%s)", source, type(err).__name__)
                     self._offline()
-                    # A stream-only source may come back before the next periodic probe.
-                    next_video_attempt = 0
                     await asyncio.sleep(retry)
                     retry = min(30, retry * 2)
                     continue
                 retry = 1
                 interval = self.entry.options.get(CONF_SNAPSHOT_INTERVAL, DEFAULT_SNAPSHOT_INTERVAL)
-                await asyncio.sleep(interval if self._subscribers or self._raw_subscribers else 5)
+                await asyncio.sleep(interval if self._subscribers or self._raw_subscribers or self._recording_subscribers else 5)
         finally:
             self._offline()

@@ -9,6 +9,7 @@ from .const import (
     CONF_NAME,
     DEFAULT_NAME,
     DOMAIN,
+    OVERLAYS,
 )
 from .util import device_info, entity_key
 
@@ -24,6 +25,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     ]
     if not coordinator.source_camera:
         entities.append(LegacyCamFlashSwitch(coordinator, ip, name))
+    entities.extend(LegacyCamOverlaySwitch(coordinator, ip, name, kind) for kind in OVERLAYS)
     async_add_entities(entities)
 
 
@@ -88,6 +90,10 @@ class LegacyCamMotionDetectionSwitch(LegacyCamRuntimeSwitch):
         return f"legacycam_motion_detection_{self._ip}"
 
     @property
+    def available(self):
+        return super().available and self.coordinator.motion_detection_allowed
+
+    @property
     def is_on(self):
         return bool((self.coordinator.data or {}).get("motion_detection"))
 
@@ -146,3 +152,32 @@ class LegacyCamRecordingSwitch(RestoreEntity, LegacyCamRuntimeSwitch):
 
     async def async_turn_off(self):
         await self.coordinator.async_set_recording_enabled(False)
+
+
+class LegacyCamOverlaySwitch(LegacyCamRuntimeSwitch):
+    """Persist the display setting for all viewers of the camera."""
+
+    def __init__(self, coordinator, ip, device_name, kind):
+        super().__init__(coordinator, ip, device_name)
+        self._option = f"show_{kind}"
+        self._attr_name = f"LegacyCam Show {kind.title()}"
+        self._attr_unique_id = f"legacycam_{self._option}_{ip}"
+
+    @property
+    def available(self):
+        return True
+
+    @property
+    def is_on(self):
+        return self.coordinator.entry.options.get(self._option, False)
+
+    async def async_turn_on(self):
+        self._set_overlay(True)
+
+    async def async_turn_off(self):
+        self._set_overlay(False)
+
+    def _set_overlay(self, enabled):
+        entry = self.coordinator.entry
+        self.hass.config_entries.async_update_entry(entry, options={**entry.options, self._option: enabled})
+        self.async_write_ha_state()

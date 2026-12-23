@@ -48,6 +48,8 @@ from .const import (
     DEFAULT_RECORDING_SEGMENT_SECONDS,
     DEFAULT_SNAPSHOT_INTERVAL,
     DOMAIN,
+    DEFAULT_DETECTOR_URL,
+    OVERLAYS,
     LEGACY_RECORDING_PATH,
     RECORDING_RESOLUTIONS,
 )
@@ -326,7 +328,15 @@ class LegacyCamOptionsFlow(config_entries.OptionsFlow):
                 ): vol.All(vol.Coerce(int), vol.Range(min=1, max=87600)),
                 vol.Required(CONF_RECORDING_PATH, default=path): str,
             }), {"collapsed": True}),
+            vol.Required("overlays", default=dict): section(vol.Schema({
+                **{vol.Required(f"show_{kind}", default=values.get(f"show_{kind}", False)): bool for kind in OVERLAYS},
+                **{vol.Required(f"record_{kind}", default=values.get(f"record_{kind}", False)): bool for kind in OVERLAYS},
+            }), {"collapsed": True}),
             vol.Required("motion"): section(vol.Schema({
+                vol.Required("allow_motion_detection", default=values.get("allow_motion_detection", True)): bool,
+                vol.Required("detect_faces", default=values.get("detect_faces", False)): bool,
+                vol.Required("detect_people", default=values.get("detect_people", False)): bool,
+                vol.Required("detector_url", default=values.get("detector_url", DEFAULT_DETECTOR_URL)): vol.Url(),
                 vol.Required(
                     CONF_MOTION_TIMEOUT_ENABLED,
                     default=values.get(CONF_MOTION_TIMEOUT_ENABLED, False),

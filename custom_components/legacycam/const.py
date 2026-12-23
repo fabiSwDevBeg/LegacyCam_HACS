@@ -45,3 +45,6 @@ DEFAULT_MOTION_FLASH_HOLD_SECONDS = 10
 
 MANUFACTURER = "LegacyCam"
 MODEL = "iOS Camera"
+
+OVERLAYS = ("motion", "faces", "people")
+DEFAULT_DETECTOR_URL = "http://legacycam-detector:8091/detect"

@@ -4,6 +4,7 @@ from aiohttp import web
 from homeassistant.components.camera import Camera
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -11,6 +12,7 @@ from .const import (
     CONF_NAME,
     DEFAULT_NAME,
     DOMAIN,
+    OVERLAYS,
 )
 from .util import device_info, entity_key
 
@@ -51,9 +53,14 @@ class LegacyCamCamera(CoordinatorEntity, Camera):
 
     @property
     def extra_state_attributes(self):
+        registry = er.async_get(self.hass)
+        attributes = {
+            f"show_{kind}_entity": registry.async_get_entity_id("switch", DOMAIN, f"legacycam_show_{kind}_{self._ip}")
+            for kind in OVERLAYS
+        }
         if self.coordinator.tuya_entry:
-            return {"night_vision_entity": self.coordinator.stream.night_vision_entity}
-        return None
+            attributes["night_vision_entity"] = self.coordinator.stream.night_vision_entity
+        return attributes
 
     async def stream_source(self):
         return None
