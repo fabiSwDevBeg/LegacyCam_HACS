@@ -23,6 +23,8 @@ class LegacyCamStreamHub:
         self.ip = ip
         self.token = token
         self.show_timestamp = show_timestamp
+        self.rotation = 0
+        self.motion_detected = False
         self.status = {}
         self._task = None
         self._writer = None
@@ -32,7 +34,7 @@ class LegacyCamStreamHub:
         self._subscribers = set()
         self._raw_subscribers = set()
         self._latest_frame = None
-        self._latest_timestamped_frame = None
+        self._latest_display_frame = None
         self._last_frame_at = None
         self._online = False
         self.health_known = False
@@ -52,9 +54,7 @@ class LegacyCamStreamHub:
     def _fresh_frame(self, *, raw=False):
         if (age := self.frame_age) is None or age >= _FRAME_STALE_SECONDS:
             return None
-        if self.show_timestamp and not raw:
-            return self._latest_timestamped_frame
-        return self._latest_frame
+        return self._latest_frame if raw else self._latest_display_frame
 
     @property
     def frame_age(self):
@@ -168,7 +168,7 @@ class LegacyCamStreamHub:
                 self.status = {}
                 self._last_frame_at = None
                 self._latest_frame = None
-                self._latest_timestamped_frame = None
+                self._latest_display_frame = None
                 self._set_online(False)
                 if self._flash_reply is not None and not self._flash_reply.done():
                     self._flash_reply.set_exception(ConnectionError("Camera disconnected"))
@@ -187,6 +187,7 @@ class LegacyCamStreamHub:
             return
         self._online = online
         if not online:
+            self.motion_detected = False
             self._fan_out(self._subscribers, None)
             self._fan_out(self._raw_subscribers, None)
         if self._state_callback:
@@ -196,17 +197,32 @@ class LegacyCamStreamHub:
         if not frame.startswith(b"\xff\xd8") or not frame.endswith(b"\xff\xd9"):
             raise ValueError("Invalid JPEG part")
         received_at = time.monotonic()
-        stamped = None
-        if self.show_timestamp:
-            timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-            stamped = await self.hass.async_add_executor_job(_draw_timestamp, frame, timestamp)
+        orientation = self.rotation, self.show_timestamp
+        rendered = await self.async_render_frame(frame, self.rotation)
         self.health_known = True
         self._latest_frame = frame
-        self._latest_timestamped_frame = stamped
         self._last_frame_at = received_at
         self._set_online(True)
-        self._fan_out(self._subscribers, stamped if self.show_timestamp else frame)
+        if orientation == (self.rotation, self.show_timestamp):
+            self._latest_display_frame = rendered
+            self._fan_out(self._subscribers, rendered)
         self._fan_out(self._raw_subscribers, frame)
+
+    def set_orientation(self, rotation, show_timestamp):
+        if (rotation, show_timestamp) != (self.rotation, self.show_timestamp):
+            self._latest_display_frame = None
+        self.rotation = rotation
+        self.show_timestamp = show_timestamp
+
+    async def async_render_frame(self, frame, rotation):
+        if not rotation and not self.show_timestamp:
+            return frame
+        timestamp = None
+        if self.show_timestamp:
+            timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        return await self.hass.async_add_executor_job(
+            _render_frame, frame, rotation, timestamp, self.motion_detected,
+        )
 
     def _publish_status(self, payload, opened_at):
         status = json.loads(payload)
@@ -230,18 +246,31 @@ class LegacyCamStreamHub:
             queue.put_nowait(frame)
 
 
-def _draw_timestamp(frame, timestamp):
+def _render_frame(frame, rotation, timestamp, motion):
     from PIL import Image, ImageDraw, ImageFont
 
     with Image.open(BytesIO(frame)) as image:
         rgb = image.convert("RGB")
-        size = max(2, min(22, image.width // 32, image.height // 4))
-        margin = max(2, size // 3)
-        ImageDraw.Draw(rgb).text(
-            (image.width - margin, image.height - margin), timestamp,
-            font=ImageFont.load_default(size=size), anchor="rb",
-            fill="white", stroke_width=1, stroke_fill="black",
-        )
+        if rotation:
+            rgb = rgb.transpose({
+                90: Image.Transpose.ROTATE_270,
+                180: Image.Transpose.ROTATE_180,
+                270: Image.Transpose.ROTATE_90,
+            }[rotation])
+        if timestamp:
+            size = max(2, min(22, rgb.width // 32, rgb.height // 4))
+            margin = max(2, size // 3)
+            draw = ImageDraw.Draw(rgb)
+            font = ImageFont.load_default(size=size)
+            position = (rgb.width - margin, rgb.height - margin)
+            draw.text(position, timestamp, font=font, anchor="rb", fill="white",
+                      stroke_width=1, stroke_fill="black")
+            if motion:
+                left, top, _, bottom = draw.textbbox(position, timestamp, font=font, anchor="rb")
+                radius = max(2, size // 5)
+                x, y = left - radius - margin, (top + bottom) // 2
+                draw.ellipse((x - radius, y - radius, x + radius, y + radius),
+                             fill="#ff3434", outline="black")
         output = BytesIO()
         rgb.save(output, "JPEG", quality=90)
         return output.getvalue()

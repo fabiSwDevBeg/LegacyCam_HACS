@@ -1,0 +1,6 @@
+type: history-graph
+title: Movimento LegacyCam
+hours_to_show: 24
+entities:
+  - entity: sensor.legacycam_stato_movimento
+    name: Telecamera

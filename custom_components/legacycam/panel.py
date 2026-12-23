@@ -12,7 +12,7 @@ from homeassistant.components.http.const import KEY_HASS_USER
 from homeassistant.components.panel_custom import async_register_panel
 from homeassistant.helpers import entity_registry as er
 
-from .const import DOMAIN
+from .const import DOMAIN, ROTATIONS
 from .recording import CLIP_NAME, clip_path, list_clips
 from .util import entity_key
 
@@ -28,13 +28,14 @@ async def async_setup_panel(hass):
     hass.http.register_view(CamerasView(hass))
     hass.http.register_view(RecordingsView(hass))
     hass.http.register_view(ClipView(hass))
+    hass.http.register_view(RotationPreviewView(hass))
     await async_register_panel(
         hass,
         frontend_url_path="legacycam",
         webcomponent_name="legacycam-panel",
         sidebar_title="LegacyCam",
         sidebar_icon="mdi:cctv",
-        module_url=f"{module_url}?v=1.1.0",
+        module_url=f"{module_url}?v=1.5.0",
         require_admin=True,
     )
 
@@ -78,6 +79,7 @@ class CamerasView(LegacyCamView):
             cameras.append({
                 "id": entry_id,
                 "name": camera.entry.title,
+                "rotation": camera.rotation,
                 "address": camera.address,
                 "connectivity": registry.async_get_entity_id("binary_sensor", DOMAIN, f"legacycam_online_{key}"),
                 "recording": registry.async_get_entity_id("switch", DOMAIN, f"legacycam_recording_{key}"),
@@ -95,6 +97,23 @@ class CamerasView(LegacyCamView):
             "cameras": cameras,
             "archives": await self.hass.async_add_executor_job(existing_archives),
         })
+
+
+class RotationPreviewView(LegacyCamView):
+    url = f"{_API}/preview/{{entry_id}}"
+    name = "api:legacycam:preview"
+
+    async def get(self, request, entry_id):
+        self.require_admin(request)
+        camera = self.camera(entry_id)
+        rotation = request.query.get("rotation", str(camera.rotation))
+        if rotation not in ROTATIONS:
+            raise web.HTTPBadRequest(text="Invalid rotation")
+        frame = camera.stream._fresh_frame(raw=True)
+        if frame is None:
+            raise web.HTTPServiceUnavailable(text="Camera offline")
+        image = await camera.stream.async_render_frame(frame, int(rotation))
+        return web.Response(body=image, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
 
 class RecordingsView(LegacyCamView):

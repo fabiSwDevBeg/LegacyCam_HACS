@@ -125,41 +125,70 @@
       "init": {
         "title": "Impostazioni telecamera e registrazioni",
         "description": "Configura il collegamento, la registrazione e il rilevamento movimento. Usa l’interruttore Registrazione della telecamera per attivarla o disattivarla. Lo stato viene mantenuto ai riavvii di Home Assistant.",
-        "data": {
-          "ip": "Indirizzo telecamera",
-          "access_token": "Token di accesso telecamera",
-          "show_timestamp": "Mostra timestamp ISO",
-          "recording_segment_seconds": "Durata di ogni clip (secondi)",
-          "recording_quality_enabled": "Limita la qualità delle registrazioni",
-          "recording_max_resolution": "Risoluzione massima delle registrazioni",
-          "recording_timeout_enabled": "Abilita timeout di registrazione",
-          "recording_duration_hours": "Timeout di registrazione (ore)",
-          "recording_retention_hours": "Conserva le registrazioni per (ore)",
-          "recording_path": "Cartella registrazioni",
-          "motion_timeout_enabled": "Abilita timeout del sensore di movimento",
-          "motion_duration_hours": "Timeout del sensore di movimento (ore)",
-          "motion_threshold": "Soglia di movimento (%)",
-          "motion_sample_interval": "Intervallo analisi movimento (secondi)",
-          "motion_flash_hold_seconds": "Durata torcia dopo il movimento (secondi)",
-          "snapshot_interval": "Intervallo tra immagini (secondi)"
-        },
-        "data_description": {
-          "ip": "Indirizzo IPv4 o nome sulla LAN. La porta della telecamera è 8080.",
-          "access_token": "Inserisci un nuovo token per sostituire quello salvato. Lascia vuoto per mantenerlo.",
-          "show_timestamp": "Mostra data e ora UTC in basso a destra nel live, negli snapshot e nelle nuove registrazioni.",
-          "recording_segment_seconds": "Le clip chiuse appaiono nel pannello LegacyCam nella barra laterale.",
-          "recording_quality_enabled": "Riduce la risoluzione delle nuove clip. La diretta, le istantanee e il rilevamento del movimento restano invariati.",
-          "recording_max_resolution": "Il limite si applica al lato corto solo se attivo. Le immagini più piccole mantengono la risoluzione originale.",
-          "recording_timeout_enabled": "Ferma automaticamente la registrazione al termine della durata configurata.",
-          "recording_duration_hours": "0 equivale a infinito. Con il timeout disabilitato la registrazione continua finché non spegni l’interruttore.",
-          "recording_retention_hours": "Vale anche quando l’interruttore Registrazione è spento.",
-          "recording_path": "Percorso assoluto o relativo alla configurazione di Home Assistant. Ogni telecamera usa una sottocartella privata.",
-          "motion_timeout_enabled": "Disattiva automaticamente il rilevamento del movimento dopo la durata impostata.",
-          "motion_duration_hours": "Il tempo parte dall’attivazione del rilevamento e prosegue anche dopo un riavvio. Con 0 o con il timeout disabilitato non c’è limite di tempo.",
-          "motion_threshold": "Differenza minima fra i frame per rilevare movimento.",
-          "motion_sample_interval": "L’analisi gira sul server Home Assistant.",
-          "motion_flash_hold_seconds": "Vale quando la torcia è azionata dal rilevamento movimento.",
-          "snapshot_interval": "Quando il video diretto non è disponibile, richiede un’immagine ogni 0,2–5 secondi durante la visione, l’analisi o la registrazione."
+        "sections": {
+          "connection": {
+            "name": "Connessione",
+            "data": {
+              "ip": "Indirizzo telecamera",
+              "access_token": "Token di accesso telecamera",
+              "snapshot_interval": "Intervallo tra immagini (secondi)"
+            },
+            "data_description": {
+              "ip": "Indirizzo IPv4 o nome sulla LAN. La porta della telecamera è 8080.",
+              "access_token": "Inserisci un nuovo token per sostituire quello salvato. Lascia vuoto per mantenerlo.",
+              "snapshot_interval": "Quando il video diretto non è disponibile, richiede un’immagine ogni 0,2–5 secondi durante la visione, l’analisi o la registrazione."
+            }
+          },
+          "video": {
+            "name": "Video",
+            "data": {
+              "show_timestamp": "Mostra timestamp ISO",
+              "rotation": "Rotazione oraria della telecamera"
+            },
+            "data_description": {
+              "show_timestamp": "Mostra data e ora UTC in basso a destra nel live, negli snapshot e nelle nuove registrazioni.",
+              "rotation": "Prova gli angoli con Anteprima rotazione nel pannello LegacyCam."
+            }
+          },
+          "recording": {
+            "name": "Registrazioni",
+            "data": {
+              "recording_segment_seconds": "Durata di ogni clip (secondi)",
+              "recording_quality_enabled": "Limita la qualità delle registrazioni",
+              "recording_max_resolution": "Risoluzione massima delle registrazioni",
+              "recording_timeout_enabled": "Abilita timeout di registrazione",
+              "recording_duration_hours": "Timeout di registrazione (ore)",
+              "recording_retention_hours": "Conserva le registrazioni per (ore)",
+              "recording_path": "Cartella registrazioni",
+              "recording_speed": "Velocità di riproduzione delle nuove clip"
+            },
+            "data_description": {
+              "recording_segment_seconds": "Le clip chiuse appaiono nel pannello LegacyCam nella barra laterale.",
+              "recording_quality_enabled": "Riduce la risoluzione delle nuove clip. La diretta, le istantanee e il rilevamento del movimento restano invariati.",
+              "recording_max_resolution": "Il limite si applica al lato corto solo se attivo. Le immagini più piccole mantengono la risoluzione originale.",
+              "recording_timeout_enabled": "Ferma automaticamente la registrazione al termine della durata configurata.",
+              "recording_duration_hours": "0 equivale a infinito. Con il timeout disabilitato la registrazione continua finché non spegni l’interruttore.",
+              "recording_retention_hours": "Vale anche quando l’interruttore Registrazione è spento.",
+              "recording_path": "Percorso assoluto o relativo alla configurazione di Home Assistant. Ogni telecamera usa una sottocartella privata."
+            }
+          },
+          "motion": {
+            "name": "Rilevamento movimento",
+            "data": {
+              "motion_timeout_enabled": "Abilita timeout del sensore di movimento",
+              "motion_duration_hours": "Timeout del sensore di movimento (ore)",
+              "motion_threshold": "Soglia di movimento (%)",
+              "motion_sample_interval": "Intervallo analisi movimento (secondi)",
+              "motion_flash_hold_seconds": "Durata torcia dopo il movimento (secondi)"
+            },
+            "data_description": {
+              "motion_timeout_enabled": "Disattiva automaticamente il rilevamento del movimento dopo la durata impostata.",
+              "motion_duration_hours": "Il tempo parte dall’attivazione del rilevamento e prosegue anche dopo un riavvio. Con 0 o con il timeout disabilitato non c’è limite di tempo.",
+              "motion_threshold": "Differenza minima fra i frame per rilevare movimento.",
+              "motion_sample_interval": "L’analisi gira sul server Home Assistant.",
+              "motion_flash_hold_seconds": "Vale quando la torcia è azionata dal rilevamento movimento."
+            }
+          }
         }
       }
     },

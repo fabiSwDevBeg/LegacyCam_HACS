@@ -6,6 +6,9 @@ const labels = {
     invalid: "Choose a valid time range.", error: "Could not load LegacyCam recordings.",
     loading: "Loading…", online: "Online", offline: "Offline", history: "Connectivity history",
     recordingOn: "Recording enabled", recordingOff: "Recording disabled",
+    preview: "Rotation preview", motion: "Contains motion",
+    previewError: "Preview unavailable. Check that the camera is online.",
+    previewHelp: "Try a clockwise angle. Save it under Video in the camera settings.",
     previous: "Previous", next: "Next", play: "Play", close: "Close player",
   },
   it: {
@@ -15,6 +18,9 @@ const labels = {
     invalid: "Seleziona un intervallo valido.", error: "Impossibile caricare le registrazioni LegacyCam.",
     loading: "Caricamento…", online: "Online", offline: "Offline", history: "Storico connessione",
     recordingOn: "Registrazione attiva", recordingOff: "Registrazione disattivata",
+    preview: "Anteprima rotazione", motion: "Contiene movimento",
+    previewError: "Anteprima non disponibile. Verifica che la telecamera sia online.",
+    previewHelp: "Prova un angolo in senso orario. Salvalo nella sezione Video della telecamera.",
     previous: "Precedente", next: "Avanti", play: "Riproduci", close: "Chiudi video",
   },
 };
@@ -39,6 +45,7 @@ class LegacyCamPanel extends HTMLElement {
   disconnectedCallback() {
     this._request++;
     this._closeVideo();
+    this._closePreview();
   }
 
   set hass(hass) {
@@ -92,6 +99,7 @@ class LegacyCamPanel extends HTMLElement {
         .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block;
           background: var(--error-color, #db4437); margin-inline-end: 6px; }
         .dot.online { background: var(--success-color, #43a047); }
+        #previewImage { display: block; max-width: 100%; max-height: 55vh; margin-top: 12px; }
         video { width: 100%; max-height: 65vh; margin-top: 12px; }
         [hidden] { display: none; }
       </style>
@@ -101,6 +109,17 @@ class LegacyCamPanel extends HTMLElement {
           <a href="/config/integrations/integration/legacycam">${this.t.settings}</a>
           <p id="cameraEmpty" hidden>${this.t.noCameras}</p>
           <div id="cameras"></div>
+          <div id="preview" hidden>
+            <p id="previewTitle"></p>
+            <label>${this.t.preview}
+              <select id="previewAngle">
+                <option value="0">0°</option><option value="90">90°</option>
+                <option value="180">180°</option><option value="270">270°</option>
+              </select>
+            </label>
+            <p id="previewStatus" role="status"></p>
+            <img id="previewImage" alt="${this.t.preview}" hidden>
+          </div>
         </ha-card>
         <ha-card>
           <h2>${this.t.recordings}</h2>
@@ -135,6 +154,7 @@ class LegacyCamPanel extends HTMLElement {
     this.$.camera.addEventListener("change", () => this._search(0));
     this.$.prev.addEventListener("click", () => this._search(this._page - 1));
     this.$.next.addEventListener("click", () => this._search(this._page + 1));
+    this.$.previewAngle.addEventListener("change", () => this._preview(this._previewCamera));
     this.$.close.addEventListener("click", () => this._closeVideo());
   }
 
@@ -151,6 +171,17 @@ class LegacyCamPanel extends HTMLElement {
       const recording = document.createElement("small");
       recording.dataset.recording = camera.id;
       row.append(title, state, recording);
+      const preview = document.createElement("button");
+      preview.textContent = this.t.preview;
+      preview.addEventListener("click", () => {
+        if (this._previewCamera === camera) {
+          this._closePreview();
+          return;
+        }
+        this.$.previewAngle.value = String(camera.rotation);
+        this._preview(camera);
+      });
+      row.append(preview);
       if (camera.connectivity) {
         const history = document.createElement("button");
         history.textContent = this.t.history;
@@ -162,6 +193,41 @@ class LegacyCamPanel extends HTMLElement {
       this.$.cameras.append(row);
     }
     this._updateCameras();
+  }
+
+  _closePreview() {
+    this._previewCamera = undefined;
+    this._previewRequest = undefined;
+    if (this._previewUrl) URL.revokeObjectURL(this._previewUrl);
+    this._previewUrl = undefined;
+    if (this.$) {
+      this.$.preview.hidden = true;
+      this.$.previewImage.removeAttribute("src");
+    }
+  }
+
+  async _preview(camera) {
+    this._closePreview();
+    this._previewCamera = camera;
+    this.$.preview.hidden = false;
+    this.$.previewTitle.textContent = camera.name;
+    this.$.previewImage.hidden = true;
+    this.$.previewStatus.textContent = this.t.loading;
+    const request = Symbol();
+    this._previewRequest = request;
+    try {
+      const url = "/api/legacycam/preview/" + encodeURIComponent(camera.id);
+      const response = await this._hass.fetchWithAuth(url + "?rotation=" + this.$.previewAngle.value);
+      if (!response.ok) throw new Error(response.statusText);
+      const image = await response.blob();
+      if (request !== this._previewRequest) return;
+      this._previewUrl = URL.createObjectURL(image);
+      this.$.previewImage.src = this._previewUrl;
+      this.$.previewImage.hidden = false;
+      this.$.previewStatus.textContent = this.t.previewHelp;
+    } catch (error) {
+      if (request === this._previewRequest) this.$.previewStatus.textContent = this.t.previewError;
+    }
   }
 
   _updateCameras() {
@@ -218,6 +284,14 @@ class LegacyCamPanel extends HTMLElement {
         row.className = "row";
         const title = document.createElement("strong");
         title.textContent = format.formatRange(new Date(clip.start * 1000), new Date(clip.end * 1000));
+        if (clip.motion) {
+          const dot = document.createElement("span");
+          dot.className = "dot";
+          dot.title = this.t.motion;
+          dot.setAttribute("role", "img");
+          dot.setAttribute("aria-label", this.t.motion);
+          title.prepend(dot);
+        }
         const play = document.createElement("button");
         play.textContent = this.t.play;
         play.addEventListener("click", () => this._play(source, clip.name));

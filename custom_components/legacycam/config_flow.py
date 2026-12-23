@@ -6,6 +6,7 @@ import voluptuous as vol
 
 from homeassistant import config_entries
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import section
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.selector import (
     EntitySelector, EntitySelectorConfig, SelectSelector, SelectSelectorConfig,
@@ -29,6 +30,10 @@ from .const import (
     CONF_RECORDING_SEGMENT_SECONDS,
     CONF_RECORDING_TIMEOUT_ENABLED,
     CONF_SHOW_TIMESTAMP,
+    CONF_ROTATION,
+    CONF_RECORDING_SPEED,
+    RECORDING_SPEEDS,
+    ROTATIONS,
     CONF_SNAPSHOT_INTERVAL,
     CONF_SOURCE_CAMERA,
     CONF_TUYA_ENTRY,
@@ -234,6 +239,8 @@ class LegacyCamOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
         entry = self.config_entry
         is_source = CONF_SOURCE_CAMERA in entry.data or CONF_TUYA_ENTRY in entry.data
+        if user_input is not None:
+            user_input = {key: value for group in user_input.values() for key, value in group.items()}
         values = {**entry.options, **(user_input or {})}
         current_ip = configured_ip(entry)
         current_token = configured_token(entry)
@@ -277,11 +284,17 @@ class LegacyCamOptionsFlow(config_entries.OptionsFlow):
                 default=values.get(CONF_MOTION_FLASH_HOLD_SECONDS, DEFAULT_MOTION_FLASH_HOLD_SECONDS),
             ): vol.All(vol.Coerce(int), vol.Range(min=1, max=120)),
         }
-        return self.async_show_form(
-            step_id="init",
-            data_schema=vol.Schema({
-                **connection,
+        groups = {}
+        if connection:
+            groups[vol.Required("connection")] = section(vol.Schema(connection), {"collapsed": True})
+        groups.update({
+            vol.Required("video"): section(vol.Schema({
                 vol.Required(CONF_SHOW_TIMESTAMP, default=values.get(CONF_SHOW_TIMESTAMP, False)): bool,
+                vol.Required(CONF_ROTATION, default=str(values.get(CONF_ROTATION, "0"))): SelectSelector(
+                    SelectSelectorConfig(options=list(ROTATIONS), mode=SelectSelectorMode.DROPDOWN)
+                ),
+            }), {"collapsed": False}),
+            vol.Required("recording"): section(vol.Schema({
                 vol.Required(
                     CONF_RECORDING_SEGMENT_SECONDS,
                     default=values.get(CONF_RECORDING_SEGMENT_SECONDS, DEFAULT_RECORDING_SEGMENT_SECONDS),
@@ -296,6 +309,9 @@ class LegacyCamOptionsFlow(config_entries.OptionsFlow):
                 ): SelectSelector(SelectSelectorConfig(
                     options=RECORDING_RESOLUTIONS, mode=SelectSelectorMode.DROPDOWN,
                 )),
+                vol.Required(CONF_RECORDING_SPEED, default=values.get(CONF_RECORDING_SPEED, "1x")): SelectSelector(
+                    SelectSelectorConfig(options=list(RECORDING_SPEEDS), mode=SelectSelectorMode.DROPDOWN)
+                ),
                 vol.Required(
                     CONF_RECORDING_TIMEOUT_ENABLED,
                     default=values.get(CONF_RECORDING_TIMEOUT_ENABLED, bool(values.get(CONF_RECORDING_DURATION_HOURS))),
@@ -309,6 +325,8 @@ class LegacyCamOptionsFlow(config_entries.OptionsFlow):
                     default=values.get(CONF_RECORDING_RETENTION_HOURS, DEFAULT_RECORDING_RETENTION_HOURS),
                 ): vol.All(vol.Coerce(int), vol.Range(min=1, max=87600)),
                 vol.Required(CONF_RECORDING_PATH, default=path): str,
+            }), {"collapsed": True}),
+            vol.Required("motion"): section(vol.Schema({
                 vol.Required(
                     CONF_MOTION_TIMEOUT_ENABLED,
                     default=values.get(CONF_MOTION_TIMEOUT_ENABLED, False),
@@ -326,7 +344,11 @@ class LegacyCamOptionsFlow(config_entries.OptionsFlow):
                     default=values.get(CONF_MOTION_SAMPLE_INTERVAL, DEFAULT_MOTION_SAMPLE_INTERVAL),
                 ): vol.All(vol.Coerce(float), vol.Range(min=0.2, max=10)),
                 **torch,
-            }),
+            }), {"collapsed": True}),
+        })
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(groups),
             errors=errors,
         )
 
@@ -344,9 +366,9 @@ class LegacyCamOptionsFlow(config_entries.OptionsFlow):
             path = await self.hass.async_add_executor_job(recording_root, config_dir, values[CONF_RECORDING_PATH])
             is_public = await self.hass.async_add_executor_job(is_public_root, config_dir, path)
         except (OSError, RuntimeError, ValueError):
-            return {CONF_RECORDING_PATH: "invalid_path"}
+            return {"recording." + CONF_RECORDING_PATH: "invalid_path"}
         if not values[CONF_RECORDING_PATH].strip() or is_public:
-            return {CONF_RECORDING_PATH: "invalid_path"}
+            return {"recording." + CONF_RECORDING_PATH: "invalid_path"}
 
         if ip != current_ip.lower().rstrip("."):
             if error := await test_camera(ip, token):

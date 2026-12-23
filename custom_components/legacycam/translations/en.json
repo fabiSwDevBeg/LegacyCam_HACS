@@ -125,41 +125,70 @@
       "init": {
         "title": "Camera and recording settings",
         "description": "Configure this camera's connection, recording and motion detection. Turn recording on or off from its Recording switch. Recording continues across Home Assistant restarts.",
-        "data": {
-          "ip": "Camera address",
-          "access_token": "Camera access token",
-          "show_timestamp": "Show ISO timestamp",
-          "recording_segment_seconds": "Recording segment length (seconds)",
-          "recording_quality_enabled": "Limit recording quality",
-          "recording_max_resolution": "Maximum recording resolution",
-          "recording_timeout_enabled": "Enable recording timeout",
-          "recording_duration_hours": "Recording timeout (hours)",
-          "recording_retention_hours": "Keep recordings for (hours)",
-          "recording_path": "Recording directory",
-          "motion_timeout_enabled": "Enable motion sensor timeout",
-          "motion_duration_hours": "Motion sensor timeout (hours)",
-          "motion_threshold": "Motion threshold (%)",
-          "motion_sample_interval": "Motion sampling interval (seconds)",
-          "motion_flash_hold_seconds": "Keep torch on after motion (seconds)",
-          "snapshot_interval": "Snapshot interval (seconds)"
-        },
-        "data_description": {
-          "ip": "IPv4 address or LAN hostname. The camera listens on port 8080.",
-          "access_token": "Enter a new token to replace the saved token. Leave empty to keep it.",
-          "show_timestamp": "Show the UTC date and time in the lower-right corner of live video, snapshots and new recordings.",
-          "recording_segment_seconds": "Completed clips appear in the LegacyCam sidebar panel.",
-          "recording_quality_enabled": "Reduce the resolution of new clips. Live video, snapshots and motion detection stay unchanged.",
-          "recording_max_resolution": "The limit applies to the shorter side when enabled. Smaller images keep their original resolution.",
-          "recording_timeout_enabled": "Enable automatic recording stop after the configured duration.",
-          "recording_duration_hours": "0 means unlimited. With the timeout disabled, recording continues until the switch is turned off.",
-          "recording_retention_hours": "Applies independently of whether recording is enabled.",
-          "recording_path": "Relative to the Home Assistant configuration directory, or an absolute path. A private subdirectory is used for each camera.",
-          "motion_timeout_enabled": "Turn off motion detection automatically after the configured duration.",
-          "motion_duration_hours": "Time starts when you turn on motion detection and continues across restarts. Set to 0 or disable the timeout for unlimited use.",
-          "motion_threshold": "Minimum frame difference needed to detect motion.",
-          "motion_sample_interval": "Analysis runs on the Home Assistant server.",
-          "motion_flash_hold_seconds": "Used only when motion detection controls the torch.",
-          "snapshot_interval": "When direct video is unavailable, request an image every 0.2–5 seconds during viewing, analysis or recording."
+        "sections": {
+          "connection": {
+            "name": "Connection",
+            "data": {
+              "ip": "Camera address",
+              "access_token": "Camera access token",
+              "snapshot_interval": "Snapshot interval (seconds)"
+            },
+            "data_description": {
+              "ip": "IPv4 address or LAN hostname. The camera listens on port 8080.",
+              "access_token": "Enter a new token to replace the saved token. Leave empty to keep it.",
+              "snapshot_interval": "When direct video is unavailable, request an image every 0.2–5 seconds during viewing, analysis or recording."
+            }
+          },
+          "video": {
+            "name": "Video",
+            "data": {
+              "show_timestamp": "Show ISO timestamp",
+              "rotation": "Clockwise camera rotation"
+            },
+            "data_description": {
+              "show_timestamp": "Show the UTC date and time in the lower-right corner of live video, snapshots and new recordings.",
+              "rotation": "Try angles with Rotation preview in the LegacyCam panel."
+            }
+          },
+          "recording": {
+            "name": "Recordings",
+            "data": {
+              "recording_segment_seconds": "Recording segment length (seconds)",
+              "recording_quality_enabled": "Limit recording quality",
+              "recording_max_resolution": "Maximum recording resolution",
+              "recording_timeout_enabled": "Enable recording timeout",
+              "recording_duration_hours": "Recording timeout (hours)",
+              "recording_retention_hours": "Keep recordings for (hours)",
+              "recording_path": "Recording directory",
+              "recording_speed": "Playback speed of new clips"
+            },
+            "data_description": {
+              "recording_segment_seconds": "Completed clips appear in the LegacyCam sidebar panel.",
+              "recording_quality_enabled": "Reduce the resolution of new clips. Live video, snapshots and motion detection stay unchanged.",
+              "recording_max_resolution": "The limit applies to the shorter side when enabled. Smaller images keep their original resolution.",
+              "recording_timeout_enabled": "Enable automatic recording stop after the configured duration.",
+              "recording_duration_hours": "0 means unlimited. With the timeout disabled, recording continues until the switch is turned off.",
+              "recording_retention_hours": "Applies independently of whether recording is enabled.",
+              "recording_path": "Relative to the Home Assistant configuration directory, or an absolute path. A private subdirectory is used for each camera."
+            }
+          },
+          "motion": {
+            "name": "Motion detection",
+            "data": {
+              "motion_timeout_enabled": "Enable motion sensor timeout",
+              "motion_duration_hours": "Motion sensor timeout (hours)",
+              "motion_threshold": "Motion threshold (%)",
+              "motion_sample_interval": "Motion sampling interval (seconds)",
+              "motion_flash_hold_seconds": "Keep torch on after motion (seconds)"
+            },
+            "data_description": {
+              "motion_timeout_enabled": "Turn off motion detection automatically after the configured duration.",
+              "motion_duration_hours": "Time starts when you turn on motion detection and continues across restarts. Set to 0 or disable the timeout for unlimited use.",
+              "motion_threshold": "Minimum frame difference needed to detect motion.",
+              "motion_sample_interval": "Analysis runs on the Home Assistant server.",
+              "motion_flash_hold_seconds": "Used only when motion detection controls the torch."
+            }
+          }
         }
       }
     },

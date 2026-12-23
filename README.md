@@ -42,6 +42,12 @@ To check compatibility offline, run `bash tests/check-tuya-local.sh /absolute/pa
 
 The package includes Linux amd64 and arm64 readers for H.264 cameras with Tuya protocol 3.3, 3.4 or 3.5. HEVC and audio are unsupported. When changing the reader, run `bash tuya-video/build.sh` with Go 1.26.2 or newer and commit the updated files in `custom_components/legacycam/bin/`. The reader receives credentials over a private pipe. It opens no HTTP server and writes video only to Home Assistant.
 
+## Video orientation and motion examples
+
+Set the camera's clockwise rotation under **Configure → Video**. LegacyCam rotates the live feed, snapshots and new recordings before drawing the ISO timestamp. In the LegacyCam sidebar, use **Rotation preview** on the camera to compare angles. If you are moving an existing dashboard rotation to the integration, set the card's `rotation` to `0` once the angle is saved in LegacyCam. A nonzero card rotation adds a display-only rotation.
+
+With the timestamp enabled, a red dot appears before it while motion is detected. For history cards and Companion App notifications, see the [included templates](custom_components/legacycam/templates/README.md).
+
 ## Recordings
 
 - **Show ISO timestamp** adds a small UTC timestamp to the lower-right corner of live video, snapshots and new recordings. It is off by default and can be enabled in the camera's options.
@@ -49,6 +55,7 @@ The package includes Linux amd64 and arm64 readers for H.264 cameras with Tuya p
 - **Enable recording timeout** defaults to off. When enabled with a positive **Recording timeout (hours)**, it turns off the recording switch after that duration, measured from activation. A value of **0** means unlimited. The start time is kept across restarts. An existing positive duration is carried over as an enabled timeout.
 - **Recording segment length** defaults to 30 seconds. **Keep recordings for** defaults to two hours and applies to completed clips even when recording is disabled. Timeout and retention are independent.
 - **Limit recording quality** is off by default. Choose a **Maximum recording resolution** of 144p, 240p, 360p, 480p, 720p (default), 1080p, 1440p or 2160p. FFmpeg caps the shorter side of each recorded frame while preserving the aspect ratio. Smaller sources stay at their original resolution. Live video, snapshots and motion detection are unchanged. Changing the active limit closes the current clip and starts a new one without resetting the recording timer.
+- **Playback speed** can be **0.5x**, **1x** (default), **2x** or **3x** for new clips. Segment length, recording timeout and retention use real time. Clips with detected motion have a `_●` suffix and a red dot in the recordings panel, even with the timestamp disabled.
 - **Recording directory** defaults to `legacycam/recordings` relative to the HA configuration directory. Each camera gets its own private subdirectory. You can configure a writable volume mounted in HA. The server needs FFmpeg with libx264. Recording errors appear on the recording switch.
 - In the HA sidebar, open **LegacyCam**, select a camera, set **From** and **To**, then choose **Find recordings**. The panel lists clips that overlap the selected interval and plays them inside HA. All times are shown in your browser's local time zone. The panel and playback endpoint are available to HA administrators.
 

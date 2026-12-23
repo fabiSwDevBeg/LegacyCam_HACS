@@ -48,10 +48,58 @@ def clip_size(path):
         return frame.width, frame.height
 
 
+async def check_recording_speeds(hass):
+    from custom_components.legacycam.recording import record_stream
+
+    async def record(speed):
+        output = Path(hass.config.config_dir) / speed
+        queue = asyncio.Queue()
+        frame = jpeg_frame("blue")
+
+        async def feed_frames():
+            for _ in range(24):
+                queue.put_nowait(frame)
+                await asyncio.sleep(0.21)
+            queue.put_nowait(None)
+
+        await asyncio.gather(
+            feed_frames(),
+            record_stream(hass, queue, output, "ffmpeg", 10, lambda: None, speed=speed),
+        )
+        clip, = output.glob("*.mp4")
+        assert "●" not in clip.name
+        with av.open(str(clip)) as container:
+            return float(container.duration) / av.time_base
+
+    speeds = ("1x", "0.5x", "2x", "3x")
+    durations = await asyncio.gather(*(record(speed) for speed in speeds))
+    for speed, duration in zip(speeds, durations):
+        assert abs(duration - durations[0] / float(speed[:-1])) < 0.8, (speed, durations)
+    print("Verified MP4 playback durations at all four speeds.")
+
+
 async def start_flow(hass, mode):
     menu = await hass.config_entries.flow.async_init("legacycam", context={"source": "user"})
     assert menu["type"] is FlowResultType.MENU
     return await hass.config_entries.flow.async_configure(menu["flow_id"], {"next_step_id": mode})
+
+
+async def configure_options(hass, flow, values):
+    fields = {"connection": {}, "video": {}, "recording": {}, "motion": {}}
+    for key, value in values.items():
+        if key.startswith("recording_"):
+            group = "recording"
+        elif key.startswith("motion_"):
+            group = "motion"
+        elif key in ("rotation", "show_timestamp"):
+            group = "video"
+        else:
+            group = "connection"
+        fields[group][key] = value
+    available = {str(key) for key in flow["data_schema"].schema}
+    return await hass.config_entries.options.async_configure(
+        flow["flow_id"], {key: fields[key] for key in available}
+    )
 
 
 class SourceCamera(ha_camera.Camera):
@@ -137,7 +185,7 @@ async def check_tuya(hass):
         with Image.open(BytesIO(await coordinator.stream.async_get_frame())) as image:
             assert image.getpixel((0, 0))[0] > 230
         options = await hass.config_entries.options.async_init(entry.entry_id)
-        await hass.config_entries.options.async_configure(options["flow_id"], {"motion_duration_hours": 3})
+        await configure_options(hass, options, {"motion_duration_hours": 3})
         assert not {"ip", "access_token", "motion_flash_hold_seconds", "snapshot_interval"} & entry.options.keys()
         hass.states.async_set(privacy.entity_id, "on")
         await wait_for(lambda: not coordinator.stream.connected)
@@ -180,7 +228,7 @@ async def check_source(hass, auth, iphone):
     assert not registry.async_get_entity_id("switch", "legacycam", f"legacycam_flash_{key}")
     assert registry.async_get(camera).device_id == registry.async_get(motion).device_id
     options = await hass.config_entries.options.async_init(entry.entry_id)
-    updated = await hass.config_entries.options.async_configure(options["flow_id"], {
+    updated = await configure_options(hass, options, {
         "snapshot_interval": 0.25, "motion_sample_interval": 0.2, "recording_retention_hours": 1,
     })
     assert updated["type"] is FlowResultType.CREATE_ENTRY, updated
@@ -206,20 +254,32 @@ async def check_source(hass, auth, iphone):
             started = coordinator._recording_started_at
             recording_task = coordinator._recording_task
             options = await hass.config_entries.options.async_init(entry.entry_id)
-            await hass.config_entries.options.async_configure(
-                options["flow_id"], {"recording_max_resolution": "144p"}
+            await configure_options(hass, options, {"recording_max_resolution": "144p"}
             )
             await hass.async_block_till_done()
             assert coordinator._recording_task is recording_task
             assert coordinator.recording_max_resolution is None
             options = await hass.config_entries.options.async_init(entry.entry_id)
-            await hass.config_entries.options.async_configure(
-                options["flow_id"], {"recording_quality_enabled": True}
+            await configure_options(hass, options, {"recording_quality_enabled": True}
             )
             await wait_for(lambda: hass.states.get(cam["recording"]).attributes.get("max_resolution") == "144p")
             assert coordinator._recording_started_at == started
             assert coordinator._recording_task is not recording_task
             original, = coordinator.recording_path.glob("*.mp4")
+            assert original.name.endswith("_●.mp4")
+            endpoint = f"/api/legacycam/recordings/{entry.entry_id}/camera"
+            async with client.get(endpoint, params={"start": time.time() - 60, "end": time.time()}) as response:
+                response.raise_for_status()
+                assert (await response.json())["clips"][0]["motion"] is True
+            async with client.get(endpoint, params={"clip": original.name}) as response:
+                response.raise_for_status()
+                signed = (await response.json())["url"]
+            async with client.get(signed, headers={"Range": "bytes=0-31"}) as response:
+                assert response.status == 206, await response.text()
+            async with client.get(f"/api/legacycam/preview/{entry.entry_id}?rotation=90") as response:
+                response.raise_for_status()
+                with Image.open(BytesIO(await response.read())) as preview_image:
+                    assert preview_image.size == (288, 352)
             assert await hass.async_add_executor_job(clip_size, original) == (352, 288)
             async with client.get(f"/api/camera_proxy/{camera}") as response:
                 assert await response.read() == source.jpeg
@@ -288,6 +348,16 @@ async def main():
             )
             assert result["type"] is FlowResultType.CREATE_ENTRY, result
 
+            from custom_components.legacycam.stream import _render_frame
+
+            for motion in (False, True):
+                sample = _render_frame(jpeg_frame("black"), 90, "2026-12-23T12:00:00Z", motion)
+                with Image.open(BytesIO(sample)) as image:
+                    assert image.size == (288, 352)
+                    red_dot = any(r > 140 and g < 95 and b < 95 for r, g, b in image.getdata())
+                    assert red_dot is motion
+                if not motion:
+                    assert_timestamp(sample)
             entry = result["result"]
             coordinator = hass.data["legacycam"][entry.entry_id]["coordinator"]
             registry = er.async_get(hass)
@@ -325,14 +395,16 @@ async def main():
                         assert camera.flash
 
                 options = await hass.config_entries.options.async_init(entry.entry_id)
-                updated = await hass.config_entries.options.async_configure(
-                    options["flow_id"], {"show_timestamp": True}
+                updated = await configure_options(hass, options, {"show_timestamp": True, "rotation": "90"}
                 )
                 assert updated["type"] is FlowResultType.CREATE_ENTRY, updated
                 await wait_for(lambda: coordinator.stream.show_timestamp)
                 async with client.get(f"/api/camera_proxy/{camera_entity}", headers=auth) as response:
                     response.raise_for_status()
-                    assert_timestamp(await response.read())
+                    snapshot = await response.read()
+                    with Image.open(BytesIO(snapshot)) as image:
+                        assert image.size == (288, 352)
+                    assert_timestamp(snapshot)
                 async with client.get(f"/api/camera_proxy_stream/{camera_entity}", headers=auth) as response:
                     response.raise_for_status()
                     assert await response.content.readline() == b"--frame\r\n"
@@ -396,8 +468,7 @@ async def main():
             recording_task = coordinator._recording_task
             for enabled in (True, False):
                 options = await hass.config_entries.options.async_init(entry.entry_id)
-                updated = await hass.config_entries.options.async_configure(
-                    options["flow_id"], {"motion_timeout_enabled": enabled, "motion_duration_hours": 1}
+                updated = await configure_options(hass, options, {"motion_timeout_enabled": enabled, "motion_duration_hours": 1}
                 )
                 assert updated["type"] is FlowResultType.CREATE_ENTRY, updated
                 await wait_for(lambda: hass.states.get(motion).attributes["timeout_enabled"] is enabled)
@@ -409,8 +480,7 @@ async def main():
             # Simulate a recording started over an hour ago before enabling its timeout.
             await coordinator._async_save_recording(True, time.time() - 3601)
             options = await hass.config_entries.options.async_init(entry.entry_id)
-            updated = await hass.config_entries.options.async_configure(
-                options["flow_id"], {
+            updated = await configure_options(hass, options, {
                     "recording_timeout_enabled": True, "recording_duration_hours": 1,
                     "motion_timeout_enabled": True, "motion_duration_hours": 0,
                 }
@@ -441,8 +511,7 @@ async def main():
             # Applying a shorter timeout must stop motion and release its torch immediately.
             await coordinator._async_save_motion(time.time() - 3601)
             options = await hass.config_entries.options.async_init(entry.entry_id)
-            updated = await hass.config_entries.options.async_configure(
-                options["flow_id"], {"motion_duration_hours": 1}
+            updated = await configure_options(hass, options, {"motion_duration_hours": 1}
             )
             assert updated["type"] is FlowResultType.CREATE_ENTRY, updated
             await wait_for(lambda: hass.states.get(motion).state == "off" and not camera.flash)
@@ -466,6 +535,7 @@ async def main():
             assert set(camera.requests) == {b"/stream", b"/ping"}
             await check_source(hass, auth, camera_entity)
             await check_tuya(hass)
+            await check_recording_speeds(hass)
             print("Verified one socket, video fan-out, torch, motion, recording and timestamps in snapshots, live video and clips.")
         finally:
             await hass.async_stop(force=True)

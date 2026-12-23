@@ -193,7 +193,7 @@ class TuyaStreamHub(LegacyCamStreamHub):
             finally:
                 self.health_known = True
                 self._last_frame_at = None
-                self._latest_frame = self._latest_timestamped_frame = None
+                self._latest_frame = self._latest_display_frame = None
                 self._set_online(False)
             await asyncio.sleep(retry)
             retry = min(60, retry * 2)

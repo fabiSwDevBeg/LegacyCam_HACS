@@ -27,6 +27,10 @@ from .const import (
     CONF_RECORDING_SEGMENT_SECONDS,
     CONF_RECORDING_TIMEOUT_ENABLED,
     CONF_SHOW_TIMESTAMP,
+    CONF_ROTATION,
+    CONF_RECORDING_SPEED,
+    RECORDING_SPEEDS,
+    ROTATIONS,
     CONF_SOURCE_CAMERA,
     CONF_TUYA_ENTRY,
     DEFAULT_MOTION_DURATION_HOURS,
@@ -67,6 +71,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
             self.stream = CameraEntityStreamHub(hass, entry, show_timestamp=show_timestamp)
         else:
             self.stream = LegacyCamStreamHub(hass, self.ip, self.token, show_timestamp=show_timestamp)
+        self.stream.rotation = self.rotation
         self.stream.set_state_callback(self._publish_runtime_state)
 
         key = f"{DOMAIN}.{entry.entry_id}"
@@ -79,6 +84,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
         self._motion_lock = asyncio.Lock()
         self._cancel_motion_timeout = None
         self.motion_detected = False
+        self._motion_sequence = 0
         self.motion_score = 0
         self.recording_enabled = False
         self.recording_error = ""
@@ -93,6 +99,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
         self._recording_task = None
         self._active_segment_seconds = None
         self._active_resolution = None
+        self._active_speed = None
         self._retention_task = None
         self._motion_flash_owned = False
         self._flash_until = 0
@@ -170,10 +177,12 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
                 or previous_path != self.recording_path
                 or self._active_segment_seconds != self.recording_segment_seconds
                 or self._active_resolution != self.recording_max_resolution
+                or self._active_speed != self.recording_speed
+                or self.stream.rotation != self.rotation
                 or self.stream.show_timestamp != show_timestamp
             ):
                 await self._cancel_task("_recording_task")
-                self.stream.show_timestamp = show_timestamp
+                self.stream.set_orientation(self.rotation, show_timestamp)
                 self._start_recording()
             self._publish_runtime_state()
 
@@ -247,6 +256,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
         if self.recording_enabled and not self._stopping:
             self._active_segment_seconds = self.recording_segment_seconds
             self._active_resolution = self.recording_max_resolution
+            self._active_speed = self.recording_speed
             self._recording_task = self._background_task(self._recording_loop(), "recording")
 
     async def _recording_loop(self):
@@ -260,7 +270,8 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
                     await record_stream(
                         self.hass, queue, self.recording_path, ffmpeg,
                         self._active_segment_seconds, self._recording_started,
-                        max_resolution=self._active_resolution,
+                        max_resolution=self._active_resolution, speed=self._active_speed,
+                        motion_state=self._recording_motion_state,
                     )
                 except Exception as err:
                     error = str(err) or type(err).__name__
@@ -271,6 +282,9 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
                     await asyncio.sleep(10)
         finally:
             self.stream.unsubscribe(queue)
+
+    def _recording_motion_state(self):
+        return self.stream.motion_detected, self._motion_sequence
 
     def _recording_started(self):
         self.recording_error = ""
@@ -377,6 +391,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
     async def _async_stop_motion(self):
         await self._cancel_task("_motion_task")
         self.motion_detected = False
+        self.stream.motion_detected = False
         self.motion_score = 0
         if self._motion_flash_owned:
             with contextlib.suppress(HomeAssistantError):
@@ -423,8 +438,10 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
         changed = detected != self.motion_detected or int(score) != self.motion_score
         self.motion_score = int(score)
         self.motion_detected = detected
+        self.stream.motion_detected = detected
 
         if detected:
+            self._motion_sequence += 1
             self._flash_until = time.monotonic() + self.motion_flash_hold_seconds
             if self.stream.controls_available and not self._motion_flash_owned and not self.stream.status.get("flash"):
                 with contextlib.suppress(HomeAssistantError):
@@ -449,6 +466,16 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
     @property
     def recording_segment_seconds(self):
         return self.entry.options.get(CONF_RECORDING_SEGMENT_SECONDS, DEFAULT_RECORDING_SEGMENT_SECONDS)
+
+    @property
+    def rotation(self):
+        value = str(self.entry.options.get(CONF_ROTATION, "0"))
+        return int(value) if value in ROTATIONS else 0
+
+    @property
+    def recording_speed(self):
+        value = self.entry.options.get(CONF_RECORDING_SPEED, "1x")
+        return value if value in RECORDING_SPEEDS else "1x"
 
     @property
     def recording_max_resolution(self):

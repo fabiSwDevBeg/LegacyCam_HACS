@@ -1,0 +1,19 @@
+alias: LegacyCam · Movimento
+description: Avvisa il telefono al primo movimento e attendi un minuto prima di un altro avviso.
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.legacycam_motion
+    from: "off"
+    to: "on"
+actions:
+  - action: notify.mobile_app_mio_telefono
+    data:
+      title: "LegacyCam"
+      message: "Movimento rilevato alle {{ now().strftime('%H:%M:%S') }}."
+      data:
+        image: "/api/camera_proxy/camera.legacycam"
+        clickAction: "/legacycam"
+        tag: "legacycam-motion-camera"
+  - delay: "00:01:00"
+mode: single
+max_exceeded: silent

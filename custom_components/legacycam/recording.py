@@ -2,7 +2,6 @@
 
 import asyncio
 import contextlib
-import csv
 from datetime import datetime, timezone
 import os
 from pathlib import Path
@@ -10,7 +9,7 @@ import re
 import time
 from uuid import uuid4
 
-CLIP_NAME = re.compile(r"legacycam_(\d{8}_\d{6})(?:_[0-9a-f]{12})?\.mp4")
+CLIP_NAME = re.compile(r"legacycam_(\d{8}_\d{6})(?:_[0-9a-f]{12})?(?P<motion>_●)?\.mp4")
 
 
 def recording_root(config_dir, configured):
@@ -49,6 +48,7 @@ def list_clips(root, start, end, legacy=False):
                 "start": start_time,
                 "end": end_time,
                 "size": stat.st_size,
+                "motion": bool(match["motion"]),
             })
     return sorted(clips, key=lambda clip: (clip["start"], clip["name"]), reverse=True)
 
@@ -65,16 +65,6 @@ def prune_clips(root, retention_hours):
             with contextlib.suppress(FileNotFoundError):
                 if path.stat().st_mtime < min(cutoff, time.time() - 3600):
                     path.unlink()
-
-
-async def _publish_segments(hass, process, root, suffix):
-    while line := await process.stdout.readline():
-        filename, *_ = next(csv.reader([line.decode("ascii")]))
-        name = Path(filename).name
-        if name.endswith(suffix) and CLIP_NAME.fullmatch(name.removesuffix(".part")):
-            await hass.async_add_executor_job(
-                (root / name).replace, root / name.removesuffix(".part")
-            )
 
 
 async def _stop_process(process):
@@ -105,60 +95,69 @@ def _scale_args(max_resolution):
     )]
 
 
-async def record_stream(hass, frames, root, ffmpeg, segment_seconds, started, *, max_resolution=None):
-    """Record one continuous stretch of frames, closing the file on disconnect."""
+async def record_stream(
+    hass, frames, root, ffmpeg, segment_seconds, started, *,
+    max_resolution=None, speed="1x", motion_state=lambda: (False, 0),
+):
+    """Write one clip and atomically publish it with the motion marker if needed."""
     frame = await frames.get()
     while frame is None:
         frame = await frames.get()
 
+    motion, initial_motion_sequence = motion_state()
+    deadline = time.monotonic() + segment_seconds
     await hass.async_add_executor_job(root.mkdir, 0o700, True, True)
-    suffix = f"_{uuid4().hex[:12]}.mp4.part"
-    output = root / f"legacycam_%Y%m%d_%H%M%S{suffix}"
+    date = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    stem = f"legacycam_{date}_{uuid4().hex[:12]}"
+    partial = root / f"{stem}.mp4.part"
+    filters = _scale_args(max_resolution)
+    timing = []
+    if speed != "1x":
+        speed_filter = f"settb=1/1000,setpts=(PTS-STARTPTS)/{float(speed[:-1])}"
+        filters = ["-vf", f"{filters[1]},{speed_filter}" if filters else speed_filter]
+        timing = ["-enc_time_base", "1:1000"]
+
     spawn = asyncio.create_task(asyncio.create_subprocess_exec(
         ffmpeg, "-hide_banner", "-loglevel", "error",
         "-use_wallclock_as_timestamps", "1", "-probesize", "32", "-analyzeduration", "1",
         "-f", "image2pipe", "-vcodec", "mjpeg", "-framerate", "5", "-i", "pipe:0",
         "-map", "0:v:0", "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-        *_scale_args(max_resolution),
-        "-fps_mode", "vfr", "-g", str(segment_seconds * 5),
-        "-force_key_frames", f"expr:gte(t,n_forced*{segment_seconds})",
-        "-f", "segment", "-segment_time", str(segment_seconds),
-        "-segment_format", "mp4", "-segment_format_options", "movflags=+faststart",
-        "-segment_list", "pipe:1", "-segment_list_type", "csv",
-        "-reset_timestamps", "1", "-strftime", "1", str(output),
+        *filters, *timing, "-fps_mode", "vfr", "-movflags", "+faststart", "-f", "mp4", str(partial),
         stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
-        env={**os.environ, "TZ": "UTC"},
     ))
     process = None
-    publisher = None
+    sent = False
     try:
         process = await asyncio.shield(spawn)
-        publisher = asyncio.create_task(_publish_segments(hass, process, root, suffix))
         started()
         next_frame_at = 0
         while frame is not None:
             now = time.monotonic()
             if now >= next_frame_at:
                 next_frame_at = now + 0.19
-                if publisher.done():
-                    await publisher
-                    raise RuntimeError("FFmpeg closed its recording output")
                 process.stdin.write(frame)
                 await asyncio.wait_for(process.stdin.drain(), timeout=10)
+                sent = True
             try:
-                frame = await asyncio.wait_for(frames.get(), timeout=10)
+                async with asyncio.timeout(min(10, max(0, deadline - time.monotonic()))):
+                    frame = await frames.get()
             except TimeoutError:
                 break
+            if time.monotonic() >= deadline:
+                break
     finally:
+        motion = motion or motion_state()[1] != initial_motion_sequence
         if process is None:
             with contextlib.suppress(OSError):
                 process = await spawn
         if process is not None:
             await _stop_process(process)
-        if publisher is not None:
-            await publisher
+            if sent and process.returncode == 0:
+                marker = "_●" if motion else ""
+                await hass.async_add_executor_job(partial.replace, root / f"{stem}{marker}.mp4")
+            else:
+                await hass.async_add_executor_job(partial.unlink, True)
 
     if process.returncode:
         raise RuntimeError(f"FFmpeg exited with status {process.returncode}")

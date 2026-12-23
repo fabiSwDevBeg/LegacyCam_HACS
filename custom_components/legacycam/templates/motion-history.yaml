@@ -1,0 +1,22 @@
+- sensor:
+    - name: "LegacyCam stato movimento"
+      unique_id: legacycam_stato_movimento
+      default_entity_id: sensor.legacycam_stato_movimento
+      icon: mdi:motion-sensor
+      state: >-
+        {% set online = states('binary_sensor.legacycam_online') %}
+        {% set enabled = states('switch.legacycam_motion_detection') %}
+        {% set motion = states('binary_sensor.legacycam_motion') %}
+        {% if online == 'off' %}
+          Offline
+        {% elif online != 'on' or enabled not in ['on', 'off'] %}
+          Dati non disponibili
+        {% elif enabled == 'off' %}
+          Rilevamento disattivato
+        {% elif motion == 'on' %}
+          Movimento
+        {% elif motion == 'off' %}
+          Nessun movimento
+        {% else %}
+          Dati non disponibili
+        {% endif %}
