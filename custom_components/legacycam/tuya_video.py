@@ -22,11 +22,8 @@ _NETWORKS = tuple(IPv4Network(s) for s in ("10.0.0.0/8", "172.16.0.0/12", "192.1
 _VERSIONS = {"3.22": "3.3", "3.42": "3.4", "3.52": "3.5"}
 
 
-def local_settings(entry):
-    """Read the current Tuya Local settings again on every reconnect."""
-    if entry is None or entry.domain != TUYA_DOMAIN or entry.disabled_by:
-        raise ValueError("Missing Tuya Local entry")
-    values = {**entry.data, **entry.options}
+def validate_local_settings(values):
+    """Only allow direct LAN devices supported by the video reader."""
     ip = IPv4Address(values.get("host", ""))
     version = str(values.get("protocol_version", "auto"))
     version = _VERSIONS.get(version, version)
@@ -37,6 +34,13 @@ def local_settings(entry):
     return {"Host": str(ip), "Version": version, "DeviceID": values["device_id"], "LocalKey": values["local_key"]}
 
 
+def local_settings(entry):
+    """Read the current Tuya Local settings again on every reconnect."""
+    if entry is None or entry.domain != TUYA_DOMAIN or entry.disabled_by:
+        raise ValueError("Missing Tuya Local entry")
+    return validate_local_settings({**entry.data, **entry.options})
+
+
 def camera_entries(hass):
     result = {}
     registry = er.async_get(hass)
@@ -45,7 +49,8 @@ def camera_entries(hass):
             local_settings(entry)
         except ValueError:
             continue
-        if any(
+        profile = entry.data.get("type", "").lower()
+        if "camera" in profile or "doorbell" in profile or any(
             item.translation_key in ("night_vision", "camera_record", "motion_sensitivity")
             or item.domain == "camera" or item.unique_id.endswith("_camera_privacy")
             for item in er.async_entries_for_config_entry(registry, entry.entry_id)

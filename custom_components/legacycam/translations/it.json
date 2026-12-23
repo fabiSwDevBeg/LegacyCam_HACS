@@ -27,10 +27,65 @@
         }
       },
       "tuya_local": {
-        "title": "Collega una telecamera Tuya Local",
-        "description": "Un SDK non ufficiale usa l’account Smart Life per ottenere le credenziali video iniziali. Home Assistant salva l’ID utente e la password video P2P. La password dell’account non viene conservata. Il video passa solo in LAN. La compatibilità dipende dal firmware.",
+        "title": "Telecamera Tuya Local",
+        "menu_options": {
+          "tuya_existing": "Usa una telecamera già configurata",
+          "tuya_import": "Aggiungi da Smart Life con Tuya Local"
+        }
+      },
+      "tuya_existing": {
+        "title": "Scegli una telecamera Tuya Local",
+        "description": "LegacyCam riusa la configurazione locale e i comandi della telecamera.",
         "data": {
-          "tuya_entry": "Dispositivo Tuya Local",
+          "tuya_entry": "Dispositivo Tuya Local"
+        }
+      },
+      "tuya_cloud": {
+        "title": "Collega Smart Life con Tuya Local",
+        "description": "Nell’app Smart Life vai su **Io → Impostazioni → Account e sicurezza → Codice utente**. Inserisci il codice e conferma l’accesso tramite QR al passaggio successivo.",
+        "data": {
+          "user_code": "Codice utente Smart Life"
+        }
+      },
+      "tuya_scan": {
+        "title": "Scansiona il codice QR",
+        "description": "In Smart Life apri lo scanner dal pulsante **+**, scansiona il codice e autorizza l’accesso prima di continuare.",
+        "data": {
+          "QR": "Smart Life"
+        }
+      },
+      "tuya_device": {
+        "title": "Scegli la telecamera Smart Life",
+        "description": "Tuya Local elenca i dispositivi disponibili da aggiungere. Seleziona una telecamera Wi-Fi connessa direttamente alla LAN. La ricerca dell’indirizzo locale può richiedere circa 20 secondi.",
+        "data": {
+          "device_id": "Telecamera"
+        }
+      },
+      "tuya_address": {
+        "title": "Indirizzo della telecamera",
+        "description": "Tuya Local non è riuscito a collegarsi automaticamente. Inserisci l’IPv4 privato della telecamera indicato dal router. Tuya Local rileverà la versione del protocollo.",
+        "data": {
+          "host": "Indirizzo IPv4 locale"
+        }
+      },
+      "tuya_profile": {
+        "title": "Verifica il profilo Tuya Local",
+        "description": "Controlla il profilo suggerito da Tuya Local per i comandi della telecamera.",
+        "data": {
+          "type": "Profilo dispositivo"
+        }
+      },
+      "tuya_name": {
+        "title": "Aggiungi la telecamera a Tuya Local",
+        "description": "Confermando, salvi il dispositivo in Tuya Local. Resterà disponibile anche se annulli l’autorizzazione video di LegacyCam.",
+        "data": {
+          "name": "Nome in Tuya Local"
+        }
+      },
+      "tuya_video": {
+        "title": "Autorizza il video di {camera}",
+        "description": "Tuya Local gestisce i comandi e la chiave locale. Il QR Smart Life non fornisce la password video P2P. Un SDK non ufficiale la richiede una volta con il tuo account. LegacyCam conserva l’UID e la password video, scarta quella dell’account e riceve il video solo in LAN. La compatibilità dipende dal firmware.",
+        "data": {
           "name": "Nome della nuova telecamera",
           "email": "Email Smart Life",
           "password": "Password Smart Life",
@@ -49,12 +104,20 @@
       "invalid_token": "Usa 16–128 lettere, cifre o i caratteri . _ ~ -.",
       "already_configured": "Questa telecamera è già configurata.",
       "invalid_source": "Scegli una telecamera esistente di un’altra integrazione.",
-      "tuya_auth": "Autorizzazione video non riuscita. Verifica account, prefisso, regione e supporto P2P della telecamera."
+      "tuya_auth": "Autorizzazione video non riuscita. Verifica account, prefisso, regione e supporto P2P della telecamera.",
+      "tuya_address": "Inserisci un indirizzo IPv4 privato della LAN.",
+      "tuya_login": "Controlla il codice utente e conferma il QR in Smart Life prima di continuare.",
+      "tuya_direct": "Scegli una telecamera collegata direttamente alla rete, senza hub.",
+      "tuya_connection": "Connessione fallita. Verifica l’IP e che la telecamera sia online."
     },
     "abort": {
       "already_configured": "Questa telecamera è già configurata.",
       "no_tuya_camera": "Configura prima una telecamera in Tuya Local con IP privato e protocollo 3.3, 3.4 o 3.5.",
-      "missing_tuya_reader": "Installa il pacchetto completo LegacyCam per Linux amd64 o arm64 con il lettore Tuya."
+      "missing_tuya_reader": "Installa il pacchetto completo LegacyCam per Linux amd64 o arm64 con il lettore Tuya.",
+      "missing_tuya_local": "Installa [Tuya Local di make-all](https://github.com/make-all/tuya-local) dal Marketplace e riavvia Home Assistant per collegare Smart Life.",
+      "tuya_setup_failed": "Configurazione Tuya Local interrotta. Verifica la versione di Tuya Local e la connessione a Smart Life, poi riprova.",
+      "no_devices": "Tuya Local non ha trovato altri dispositivi con chiave locale. Per una telecamera già configurata usa la voce esistente.",
+      "not_supported": "Tuya Local non ha trovato un profilo compatibile con il dispositivo."
     }
   },
   "options": {

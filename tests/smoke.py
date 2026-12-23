@@ -94,7 +94,13 @@ async def check_tuya(hass):
         "-c:v libx264 -tune zerolatency -f h264 pipe:1\n"
     )
     helper.chmod(0o700)
+    real_get_entry = hass.config_entries.async_get_entry
+
+    def get_entry(manager, entry_id):
+        return source if entry_id == source.entry_id else real_get_entry(entry_id)
+
     with (
+        patch.object(type(hass.config_entries), "async_get_entry", get_entry),
         patch.object(er, "async_entries_for_config_entry", entities),
         patch.object(config_flow, "camera_entries", return_value={source.entry_id: source}),
         patch.object(config_flow, "authorize", return_value={"tuya_uid": "uid", "video_password": "video"}) as auth,
@@ -103,8 +109,12 @@ async def check_tuya(hass):
         patch.object(tuya_video, "reader_path", return_value=helper),
     ):
         flow = await start_flow(hass, "tuya_local")
-        result = await hass.config_entries.flow.async_configure(flow["flow_id"], {
-            "tuya_entry": source.entry_id, "email": "test@example.org", "password": "transient",
+        configure = hass.config_entries.flow.async_configure
+        await configure(flow["flow_id"], {"next_step_id": "tuya_existing"})
+        video = await configure(flow["flow_id"], {"tuya_entry": source.entry_id})
+        assert video["step_id"] == "tuya_video"
+        result = await configure(flow["flow_id"], {
+            "email": "test@example.org", "password": "transient",
             "region": "eu", "country_code": "39",
         })
         assert result["type"] is FlowResultType.CREATE_ENTRY, result
@@ -128,6 +138,13 @@ async def check_tuya(hass):
         await hass.config_entries.async_reload(entry.entry_id)
         auth.assert_awaited_once()
         assert await hass.config_entries.async_unload(entry.entry_id)
+        flow = await start_flow(hass, "tuya_local")
+        await configure(flow["flow_id"], {"next_step_id": "tuya_existing"})
+        duplicate = await configure(flow["flow_id"], {"tuya_entry": source.entry_id})
+        assert duplicate["reason"] == "already_configured"
+    if not (Path(hass.config.config_dir) / "custom_components/tuya_local").exists():
+        missing = await start_flow(hass, "tuya_local")
+        assert missing.get("reason") == "missing_tuya_local", missing
     print("Verified Tuya configuration, local H.264 decoding, privacy and night vision binding.")
 
 

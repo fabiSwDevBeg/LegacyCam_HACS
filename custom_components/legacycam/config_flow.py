@@ -43,6 +43,7 @@ from .const import (
     LEGACY_RECORDING_PATH,
 )
 from .recording import is_public_root, recording_root
+from .tuya_setup import TuyaSetup
 from .tuya_video import authorize, camera_entries, local_settings, reader_path
 from .util import configured_ip, configured_token, test_camera, validate_address, validate_token
 
@@ -60,45 +61,90 @@ class LegacyCamConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     async def async_step_user(self, user_input=None):
         return self.async_show_menu(step_id="user", menu_options=["iphone", "home_assistant", "tuya_local"])
 
+    _tuya_setup = None
+
+    @callback
+    def async_remove(self):
+        if self._tuya_setup:
+            self._tuya_setup.close()
+        super().async_remove()
+
     async def async_step_tuya_local(self, user_input=None):
-        entries = camera_entries(self.hass)
-        if not entries:
-            return self.async_abort(reason="no_tuya_camera")
         try:
             await self.hass.async_add_executor_job(reader_path)
         except OSError:
             return self.async_abort(reason="missing_tuya_reader")
+        if not camera_entries(self.hass):
+            return await self.async_step_tuya_import()
+        return self.async_show_menu(
+            step_id="tuya_local", menu_options=["tuya_existing", "tuya_import"]
+        )
 
-        errors = {}
-        values = user_input or {}
+    async def async_step_tuya_import(self, user_input=None):
+        if self._tuya_setup is None:
+            self._tuya_setup = TuyaSetup(self)
+        return await self._tuya_setup.advance(user_input)
+
+    async_step_tuya_cloud = async_step_tuya_import
+    async_step_tuya_scan = async_step_tuya_import
+    async_step_tuya_device = async_step_tuya_import
+    async_step_tuya_address = async_step_tuya_import
+    async_step_tuya_profile = async_step_tuya_import
+    async_step_tuya_name = async_step_tuya_import
+
+    async def async_step_tuya_existing(self, user_input=None):
+        entries = camera_entries(self.hass)
+        if not entries:
+            return self.async_abort(reason="no_tuya_camera")
         if user_input is not None:
-            source = entries.get(values[CONF_TUYA_ENTRY])
-            if source is None:
-                errors["base"] = "invalid_source"
-            else:
-                await self.async_set_unique_id(f"tuya_local:{source.entry_id}")
-                self._abort_if_unique_id_configured()
-                try:
-                    video = await authorize(self.hass, local_settings(source)["DeviceID"], values)
-                except Exception:
-                    # Third-party errors may include account or session details.
-                    errors["base"] = "tuya_auth"
-                else:
-                    name = values.get(CONF_NAME, "").strip() or f"LegacyCam {source.title}"
-                    return self.async_create_entry(
-                        title=name,
-                        data={CONF_NAME: name, CONF_TUYA_ENTRY: source.entry_id, "entity_key": uuid4().hex, **video},
-                    )
-
+            return await self.async_link_tuya(entries.get(user_input[CONF_TUYA_ENTRY]))
         return self.async_show_form(
-            step_id="tuya_local",
+            step_id="tuya_existing",
             data_schema=vol.Schema({
-                vol.Required(CONF_TUYA_ENTRY, default=values.get(CONF_TUYA_ENTRY, next(iter(entries)))): SelectSelector(
+                vol.Required(CONF_TUYA_ENTRY, default=next(iter(entries))): SelectSelector(
                     SelectSelectorConfig(options=[
                         {"value": key, "label": f"{entry.title} ({local_settings(entry)['Host']})"}
                         for key, entry in entries.items()
                     ])
                 ),
+            }),
+        )
+
+    async def async_link_tuya(self, source):
+        try:
+            local_settings(source)
+        except ValueError:
+            return self.async_abort(reason="no_tuya_camera")
+        self._tuya_entry_id = source.entry_id
+        await self.async_set_unique_id(f"tuya_local:{source.entry_id}")
+        self._abort_if_unique_id_configured()
+        return await self.async_step_tuya_video()
+
+    async def async_step_tuya_video(self, user_input=None):
+        source = self.hass.config_entries.async_get_entry(self._tuya_entry_id)
+        try:
+            settings = local_settings(source)
+        except ValueError:
+            return self.async_abort(reason="no_tuya_camera")
+        errors = {}
+        values = user_input or {}
+        if user_input is not None:
+            try:
+                video = await authorize(self.hass, settings["DeviceID"], values)
+            except Exception:
+                # Third-party errors may include account or session details.
+                errors["base"] = "tuya_auth"
+            else:
+                name = values.get(CONF_NAME, "").strip() or f"LegacyCam {source.title}"
+                return self.async_create_entry(
+                    title=name,
+                    data={CONF_NAME: name, CONF_TUYA_ENTRY: source.entry_id, "entity_key": uuid4().hex, **video},
+                )
+
+        return self.async_show_form(
+            step_id="tuya_video",
+            description_placeholders={"camera": source.title},
+            data_schema=vol.Schema({
                 vol.Optional(CONF_NAME): str,
                 vol.Required("email"): str,
                 vol.Required("password"): _PASSWORD,
