@@ -23,6 +23,8 @@ The **Online** binary sensor turns on when HA receives fresh frames. It turns of
 
 Use the **Flash** switch to control a supported torch and the **Motion Detection** switch to enable frame analysis on Home Assistant. You can configure the motion threshold, sampling interval and how long motion keeps the torch on. The camera and its token stay on the LAN, so browsers and companion apps connect to HA as usual.
 
+**Enable motion sensor timeout** defaults to off. Set **Motion sensor timeout (hours)** to a positive value and enable the timeout to turn off **Motion Detection** automatically. The timer starts when you turn on detection. Motion events do not reset it. A value of **0** means unlimited. Home Assistant restores the switch state and start time after a restart. Expiration also turns off a torch activated by motion and leaves recording running.
+
 ## Recordings
 
 - **Show ISO timestamp** adds a small UTC timestamp to the lower-right corner of live video, snapshots and new recordings. It is off by default and can be enabled in the camera's options.

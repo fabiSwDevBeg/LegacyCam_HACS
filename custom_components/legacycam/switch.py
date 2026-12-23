@@ -89,6 +89,15 @@ class LegacyCamMotionDetectionSwitch(LegacyCamRuntimeSwitch):
     def is_on(self):
         return bool((self.coordinator.data or {}).get("motion_detection"))
 
+    @property
+    def extra_state_attributes(self):
+        data = self.coordinator.data or {}
+        return {
+            "timeout_enabled": data.get("motion_timeout_enabled"),
+            "duration_hours": data.get("motion_duration_hours"),
+            "elapsed_seconds": data.get("motion_elapsed_seconds"),
+        }
+
     async def async_turn_on(self):
         await self.coordinator.async_set_motion_detection_enabled(True)
 

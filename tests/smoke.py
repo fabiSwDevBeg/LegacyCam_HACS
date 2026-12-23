@@ -66,6 +66,7 @@ async def main():
             online_sensor = registry.async_get_entity_id("sensor", "legacycam", f"legacycam_online_count_{key}")
             offline_sensor = registry.async_get_entity_id("sensor", "legacycam", f"legacycam_offline_count_{key}")
             camera_entity = registry.async_get_entity_id("camera", "legacycam", f"legacycam_{key}")
+            motion = registry.async_get_entity_id("switch", "legacycam", f"legacycam_motion_detection_{key}")
             await wait_for(lambda: coordinator.stream.connected)
             assert camera.requests == [b"/ping", b"/ping", b"/stream"]
 
@@ -150,20 +151,46 @@ async def main():
                 async with client.get(endpoint, headers={"Authorization": f"Bearer {viewer_token}"}) as response:
                     assert response.status == 403
 
+            assert hass.states.get(motion).attributes["timeout_enabled"] is False
+            await hass.services.async_call("switch", "turn_on", {"entity_id": motion}, blocking=True)
+            motion_start = coordinator._motion_started_at
             await hass.config_entries.async_reload(entry.entry_id)
             coordinator = hass.data["legacycam"][entry.entry_id]["coordinator"]
             assert coordinator.recording_enabled and not coordinator.recording_timeout_enabled
             await wait_for(lambda: coordinator.stream.connected)
             assert hass.states.get(offline_sensor).state == "1"
             assert hass.states.get(cam["recording"]).state == "on"
+            assert hass.states.get(motion).state == "on"
+            assert coordinator._motion_started_at == motion_start
+
+            # Editing the motion timer must not interrupt a clip or change the activation time.
+            recording_task = coordinator._recording_task
+            for enabled in (True, False):
+                options = await hass.config_entries.options.async_init(entry.entry_id)
+                updated = await hass.config_entries.options.async_configure(
+                    options["flow_id"], {"motion_timeout_enabled": enabled, "motion_duration_hours": 1}
+                )
+                assert updated["type"] is FlowResultType.CREATE_ENTRY, updated
+                await wait_for(lambda: hass.states.get(motion).attributes["timeout_enabled"] is enabled)
+                assert (coordinator._cancel_motion_timeout is not None) is enabled
+                assert coordinator._motion_started_at == motion_start
+                assert coordinator._recording_task is recording_task
+                assert entry.options["motion_duration_hours"] == 1
+
             # Simulate a recording started over an hour ago before enabling its timeout.
             await coordinator._async_save_recording(True, time.time() - 3601)
             options = await hass.config_entries.options.async_init(entry.entry_id)
             updated = await hass.config_entries.options.async_configure(
-                options["flow_id"], {"recording_timeout_enabled": True, "recording_duration_hours": 1}
+                options["flow_id"], {
+                    "recording_timeout_enabled": True, "recording_duration_hours": 1,
+                    "motion_timeout_enabled": True, "motion_duration_hours": 0,
+                }
             )
             assert updated["type"] is FlowResultType.CREATE_ENTRY, updated
             await wait_for(lambda: hass.states.get(cam["recording"]).state == "off")
+            assert hass.states.get(motion).state == "on"
+            assert hass.states.get(motion).attributes["timeout_enabled"] is True
+            assert coordinator._cancel_motion_timeout is None
 
             hass.config_entries.async_update_entry(entry, options={
                 **entry.options, "motion_sample_interval": 0.2, "motion_flash_hold_seconds": 1,
@@ -171,7 +198,6 @@ async def main():
             camera.illuminated_jpeg = jpeg_frame("white")
             await coordinator.async_set_flash(False)
             camera.flash_commands.clear()
-            await coordinator.async_set_motion_detection_enabled(True)
             await asyncio.sleep(2.6)
             still_frame = camera.jpeg
             camera.jpeg = jpeg_frame("black")
@@ -181,11 +207,33 @@ async def main():
             assert camera.flash_commands == [True, False], camera.flash_commands
 
             camera.jpeg = still_frame
-            await wait_for(lambda: coordinator.stream.status.get("flash") is True)
+            await wait_for(lambda: coordinator._motion_flash_owned)
             assert camera.flash_commands == [True, False, True], camera.flash_commands
-            await coordinator.async_set_motion_detection_enabled(False)
+            # Applying a shorter timeout must stop motion and release its torch immediately.
+            await coordinator._async_save_motion(time.time() - 3601)
+            options = await hass.config_entries.options.async_init(entry.entry_id)
+            updated = await hass.config_entries.options.async_configure(
+                options["flow_id"], {"motion_duration_hours": 1}
+            )
+            assert updated["type"] is FlowResultType.CREATE_ENTRY, updated
+            await wait_for(lambda: hass.states.get(motion).state == "off" and not camera.flash)
+            assert not coordinator.motion_detected and coordinator.motion_score == 0
+            assert coordinator._motion_task is None
+
+            # Reload with only a few seconds left and let the scheduled callback fire.
+            await coordinator.async_set_motion_detection_enabled(True)
+            await coordinator._async_save_motion(time.time() - 3595)
+            await hass.config_entries.async_reload(entry.entry_id)
+            coordinator = hass.data["legacycam"][entry.entry_id]["coordinator"]
+            await wait_for(lambda: coordinator.stream.connected)
+            assert hass.states.get(motion).state == "on"
+            assert hass.states.get(motion).attributes["duration_hours"] == 1
+            assert hass.states.get(motion).attributes["elapsed_seconds"] >= 3595
+            await wait_for(lambda: hass.states.get(motion).state == "off")
+            assert hass.states.get(motion).attributes["elapsed_seconds"] == 0
+            assert coordinator._cancel_motion_timeout is None
             assert camera.max_streams == 1
-            assert camera.requests.count(b"/stream") == 3
+            assert camera.requests.count(b"/stream") == 4
             assert set(camera.requests) == {b"/stream", b"/ping"}
             print("Verified one socket, video fan-out, torch, motion, recording and timestamps in snapshots, live video and clips.")
         finally:

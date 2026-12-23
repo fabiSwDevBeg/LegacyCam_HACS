@@ -14,15 +14,18 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
 from .const import (
+    CONF_MOTION_DURATION_HOURS,
     CONF_MOTION_FLASH_HOLD_SECONDS,
     CONF_MOTION_SAMPLE_INTERVAL,
     CONF_MOTION_THRESHOLD,
+    CONF_MOTION_TIMEOUT_ENABLED,
     CONF_RECORDING_DURATION_HOURS,
     CONF_RECORDING_PATH,
     CONF_RECORDING_RETENTION_HOURS,
     CONF_RECORDING_SEGMENT_SECONDS,
     CONF_RECORDING_TIMEOUT_ENABLED,
     CONF_SHOW_TIMESTAMP,
+    DEFAULT_MOTION_DURATION_HOURS,
     DEFAULT_MOTION_FLASH_HOLD_SECONDS,
     DEFAULT_MOTION_SAMPLE_INTERVAL,
     DEFAULT_MOTION_THRESHOLD,
@@ -53,11 +56,14 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
         self.stream.set_state_callback(self._publish_runtime_state)
 
         key = f"{DOMAIN}.{entry.entry_id}"
+        self._motion_store = Store(hass, 1, f"{key}.motion")
         self._recording_store = Store(hass, 1, f"{key}.recording")
         self._connectivity_store = Store(hass, 1, f"{key}.connectivity")
         self.connectivity = {"last_online": None, "online_count": 0, "offline_count": 0}
 
-        self.motion_detection_enabled = False
+        self._motion_started_at = None
+        self._motion_lock = asyncio.Lock()
+        self._cancel_motion_timeout = None
         self.motion_detected = False
         self.motion_score = 0
         self.recording_enabled = False
@@ -71,6 +77,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
         self._cancel_timeout = None
         self._motion_task = None
         self._recording_task = None
+        self._active_segment_seconds = None
         self._retention_task = None
         self._motion_flash_owned = False
         self._flash_until = 0
@@ -92,6 +99,9 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
             self.connectivity.update(saved)
 
         await self._async_configure_paths()
+        if saved := await self._motion_store.async_load():
+            self._motion_started_at = saved.get("started_at")
+            await self._async_apply_motion_deadline()
         saved = await self._recording_store.async_load()
         if saved is not None:
             self._recording_saved = True
@@ -101,6 +111,8 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
 
     async def async_start(self):
         await self.stream.async_start()
+        if self.motion_detection_enabled:
+            self._motion_task = self._background_task(self._motion_loop(), "motion")
         self._start_recording()
         self._retention_task = self._background_task(self._retention_loop(), "retention")
 
@@ -112,18 +124,33 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
             self._clear_deadline()
             await self._cancel_task("_recording_task")
             await self._cancel_task("_retention_task")
-        await self.async_set_motion_detection_enabled(False)
+        async with self._motion_lock:
+            self._clear_motion_deadline()
+            await self._async_stop_motion()
         await self.stream.async_stop()
         if self.connectivity["last_online"] is not None:
             await self._connectivity_store.async_save(dict(self.connectivity))
 
     async def async_options_updated(self):
+        async with self._motion_lock:
+            if self._stopping:
+                return
+            await self._async_apply_motion_deadline()
         async with self._recording_lock:
-            await self._cancel_task("_recording_task")
+            previous_path = self.recording_path
             await self._async_configure_paths()
             await self._async_apply_deadline()
-            self.stream.show_timestamp = self.entry.options.get(CONF_SHOW_TIMESTAMP, False)
-            self._start_recording()
+            show_timestamp = self.entry.options.get(CONF_SHOW_TIMESTAMP, False)
+            # Keep the current clip open when only motion settings change.
+            if (
+                not self.recording_enabled
+                or previous_path != self.recording_path
+                or self._active_segment_seconds != self.recording_segment_seconds
+                or self.stream.show_timestamp != show_timestamp
+            ):
+                await self._cancel_task("_recording_task")
+                self.stream.show_timestamp = show_timestamp
+                self._start_recording()
             self._publish_runtime_state()
 
     async def _async_configure_paths(self):
@@ -194,6 +221,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
 
     def _start_recording(self):
         if self.recording_enabled and not self._stopping:
+            self._active_segment_seconds = self.recording_segment_seconds
             self._recording_task = self._background_task(self._recording_loop(), "recording")
 
     async def _recording_loop(self):
@@ -206,7 +234,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
                         raise RuntimeError("FFmpeg was not found on the Home Assistant server")
                     await record_stream(
                         self.hass, queue, self.recording_path, ffmpeg,
-                        self.recording_segment_seconds, self._recording_started,
+                        self._active_segment_seconds, self._recording_started,
                     )
                 except Exception as err:
                     error = str(err) or type(err).__name__
@@ -244,6 +272,9 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
             "version": status.get("version"),
             "stream_clients": status.get("stream_clients", int(self.stream.connected)),
             "motion_detection": self.motion_detection_enabled,
+            "motion_timeout_enabled": self.motion_timeout_enabled,
+            "motion_duration_hours": self.motion_duration_hours,
+            "motion_elapsed_seconds": self.motion_elapsed_seconds,
             "motion_detected": self.motion_detected,
             "motion_score": self.motion_score,
             "recording": self.recording_enabled,
@@ -278,20 +309,52 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
             raise HomeAssistantError(f"LegacyCam torch: {err or type(err).__name__}") from err
 
     async def async_set_motion_detection_enabled(self, enabled):
-        if enabled == self.motion_detection_enabled:
+        async with self._motion_lock:
+            if self._stopping or enabled == self.motion_detection_enabled:
+                return
+            await self._async_save_motion(time.time() if enabled else None)
+            await self._async_apply_motion_deadline()
+            if self.motion_detection_enabled:
+                self._motion_task = self._background_task(self._motion_loop(), "motion")
+            else:
+                await self._async_stop_motion()
+            self._publish_runtime_state()
+
+    async def _async_save_motion(self, started_at):
+        await self._motion_store.async_save({"started_at": started_at})
+        self._motion_started_at = started_at
+
+    def _clear_motion_deadline(self):
+        if self._cancel_motion_timeout is not None:
+            self._cancel_motion_timeout()
+            self._cancel_motion_timeout = None
+
+    async def _async_apply_motion_deadline(self):
+        self._clear_motion_deadline()
+        if not self.motion_detection_enabled or not self.motion_duration_hours:
             return
-        self.motion_detection_enabled = enabled
-        if enabled:
-            self._motion_task = self._background_task(self._motion_loop(), "motion")
+        remaining = self.motion_duration_hours * 3600 - (time.time() - self._motion_started_at)
+        if remaining <= 0:
+            await self._async_save_motion(None)
+            await self._async_stop_motion()
         else:
-            await self._cancel_task("_motion_task")
-            self.motion_detected = False
-            self.motion_score = 0
-            if self._motion_flash_owned:
-                with contextlib.suppress(HomeAssistantError):
-                    await self.async_set_flash(False)
-                self._motion_flash_owned = False
-        self._publish_runtime_state()
+            self._cancel_motion_timeout = async_call_later(self.hass, remaining, self._async_timeout_motion)
+
+    async def _async_timeout_motion(self, _now):
+        async with self._motion_lock:
+            if self._stopping:
+                return
+            await self._async_apply_motion_deadline()
+            self._publish_runtime_state()
+
+    async def _async_stop_motion(self):
+        await self._cancel_task("_motion_task")
+        self.motion_detected = False
+        self.motion_score = 0
+        if self._motion_flash_owned:
+            with contextlib.suppress(HomeAssistantError):
+                await self.async_set_flash(False)
+            self._motion_flash_owned = False
 
     async def _motion_loop(self):
         previous = None
@@ -382,6 +445,26 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
     @property
     def recording_retention_hours(self):
         return self.entry.options.get(CONF_RECORDING_RETENTION_HOURS, DEFAULT_RECORDING_RETENTION_HOURS)
+
+    @property
+    def motion_detection_enabled(self):
+        return self._motion_started_at is not None
+
+    @property
+    def motion_timeout_enabled(self):
+        return self.entry.options.get(CONF_MOTION_TIMEOUT_ENABLED, False)
+
+    @property
+    def motion_duration_hours(self):
+        if self.motion_timeout_enabled:
+            return self.entry.options.get(CONF_MOTION_DURATION_HOURS, DEFAULT_MOTION_DURATION_HOURS)
+        return 0
+
+    @property
+    def motion_elapsed_seconds(self):
+        if self._motion_started_at is None:
+            return 0
+        return max(0, int(time.time() - self._motion_started_at))
 
     @property
     def motion_threshold(self):

@@ -11,9 +11,11 @@ from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, Tex
 from .const import (
     CONF_ACCESS_TOKEN,
     CONF_IP,
+    CONF_MOTION_DURATION_HOURS,
     CONF_MOTION_FLASH_HOLD_SECONDS,
     CONF_MOTION_SAMPLE_INTERVAL,
     CONF_MOTION_THRESHOLD,
+    CONF_MOTION_TIMEOUT_ENABLED,
     CONF_NAME,
     CONF_RECORDING_DURATION_HOURS,
     CONF_RECORDING_PATH,
@@ -21,6 +23,7 @@ from .const import (
     CONF_RECORDING_SEGMENT_SECONDS,
     CONF_RECORDING_TIMEOUT_ENABLED,
     CONF_SHOW_TIMESTAMP,
+    DEFAULT_MOTION_DURATION_HOURS,
     DEFAULT_MOTION_FLASH_HOLD_SECONDS,
     DEFAULT_MOTION_SAMPLE_INTERVAL,
     DEFAULT_MOTION_THRESHOLD,
@@ -130,6 +133,14 @@ class LegacyCamOptionsFlow(config_entries.OptionsFlow):
                     default=values.get(CONF_RECORDING_RETENTION_HOURS, DEFAULT_RECORDING_RETENTION_HOURS),
                 ): vol.All(vol.Coerce(int), vol.Range(min=1, max=87600)),
                 vol.Required(CONF_RECORDING_PATH, default=path): str,
+                vol.Required(
+                    CONF_MOTION_TIMEOUT_ENABLED,
+                    default=values.get(CONF_MOTION_TIMEOUT_ENABLED, False),
+                ): bool,
+                vol.Required(
+                    CONF_MOTION_DURATION_HOURS,
+                    default=values.get(CONF_MOTION_DURATION_HOURS, DEFAULT_MOTION_DURATION_HOURS),
+                ): vol.All(vol.Coerce(int), vol.Range(min=0, max=8760)),
                 vol.Required(
                     CONF_MOTION_THRESHOLD,
                     default=values.get(CONF_MOTION_THRESHOLD, DEFAULT_MOTION_THRESHOLD),

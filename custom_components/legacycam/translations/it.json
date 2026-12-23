@@ -36,6 +36,8 @@
           "recording_duration_hours": "Timeout di registrazione (ore)",
           "recording_retention_hours": "Conserva le registrazioni per (ore)",
           "recording_path": "Cartella registrazioni",
+          "motion_timeout_enabled": "Abilita timeout del sensore di movimento",
+          "motion_duration_hours": "Timeout del sensore di movimento (ore)",
           "motion_threshold": "Soglia di movimento (%)",
           "motion_sample_interval": "Intervallo analisi movimento (secondi)",
           "motion_flash_hold_seconds": "Durata torcia dopo il movimento (secondi)"
@@ -49,6 +51,8 @@
           "recording_duration_hours": "0 equivale a infinito. Con il timeout disabilitato la registrazione continua finché non spegni l’interruttore.",
           "recording_retention_hours": "Vale anche quando l’interruttore Registrazione è spento.",
           "recording_path": "Percorso assoluto o relativo alla configurazione di Home Assistant. Ogni telecamera usa una sottocartella privata.",
+          "motion_timeout_enabled": "Disattiva automaticamente il rilevamento del movimento dopo la durata impostata.",
+          "motion_duration_hours": "Il tempo parte dall’attivazione del rilevamento e prosegue anche dopo un riavvio. Con 0 o con il timeout disabilitato non c’è limite di tempo.",
           "motion_threshold": "Differenza minima fra i frame per rilevare movimento.",
           "motion_sample_interval": "L’analisi gira sul server Home Assistant.",
           "motion_flash_hold_seconds": "Vale quando la torcia è azionata dal rilevamento movimento."

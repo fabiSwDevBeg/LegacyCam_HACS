@@ -36,6 +36,8 @@
           "recording_duration_hours": "Recording timeout (hours)",
           "recording_retention_hours": "Keep recordings for (hours)",
           "recording_path": "Recording directory",
+          "motion_timeout_enabled": "Enable motion sensor timeout",
+          "motion_duration_hours": "Motion sensor timeout (hours)",
           "motion_threshold": "Motion threshold (%)",
           "motion_sample_interval": "Motion sampling interval (seconds)",
           "motion_flash_hold_seconds": "Keep torch on after motion (seconds)"
@@ -49,6 +51,8 @@
           "recording_duration_hours": "0 means unlimited. With the timeout disabled, recording continues until the switch is turned off.",
           "recording_retention_hours": "Applies independently of whether recording is enabled.",
           "recording_path": "Relative to the Home Assistant configuration directory, or an absolute path. A private subdirectory is used for each camera.",
+          "motion_timeout_enabled": "Turn off motion detection automatically after the configured duration.",
+          "motion_duration_hours": "Time starts when you turn on motion detection and continues across restarts. Set to 0 or disable the timeout for unlimited use.",
           "motion_threshold": "Minimum frame difference needed to detect motion.",
           "motion_sample_interval": "Analysis runs on the Home Assistant server.",
           "motion_flash_hold_seconds": "Used only when motion detection controls the torch."
