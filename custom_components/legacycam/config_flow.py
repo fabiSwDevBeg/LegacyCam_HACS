@@ -26,7 +26,9 @@ from .const import (
     CONF_RECORDING_DURATION_HOURS,
     CONF_RECORDING_MAX_RESOLUTION,
     CONF_RECORDING_PATH,
-    CONF_RECORDING_QUALITY_ENABLED,
+    CONF_RESOLUTION_SCOPE,
+    RESOLUTION_SCOPES,
+    resolution_scope,
     CONF_RECORDING_RETENTION_HOURS,
     CONF_RECORDING_SEGMENT_SECONDS,
     CONF_RECORDING_TIMEOUT_ENABLED,
@@ -302,10 +304,12 @@ class LegacyCamOptionsFlow(config_entries.OptionsFlow):
                     CONF_RECORDING_SEGMENT_SECONDS,
                     default=values.get(CONF_RECORDING_SEGMENT_SECONDS, DEFAULT_RECORDING_SEGMENT_SECONDS),
                 ): vol.All(vol.Coerce(int), vol.Range(min=5, max=300)),
-                vol.Required(
-                    CONF_RECORDING_QUALITY_ENABLED,
-                    default=values.get(CONF_RECORDING_QUALITY_ENABLED, False),
-                ): bool,
+                vol.Required(CONF_RESOLUTION_SCOPE, default=resolution_scope(values)): SelectSelector(
+                    SelectSelectorConfig(
+                        options=list(RESOLUTION_SCOPES), mode=SelectSelectorMode.DROPDOWN,
+                        translation_key="resolution_scope",
+                    )
+                ),
                 vol.Required(
                     CONF_RECORDING_MAX_RESOLUTION,
                     default=values.get(CONF_RECORDING_MAX_RESOLUTION, DEFAULT_RECORDING_MAX_RESOLUTION),

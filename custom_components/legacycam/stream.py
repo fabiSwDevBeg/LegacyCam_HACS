@@ -24,6 +24,7 @@ class LegacyCamStreamHub:
         self.token = token
         self.show_timestamp = show_timestamp
         self.rotation = 0
+        self.live_max_resolution = None
         self.motion_detected = False
         self.live_overlays = frozenset()
         self.recording_overlays = frozenset()
@@ -212,7 +213,7 @@ class LegacyCamStreamHub:
         if not frame.startswith(b"\xff\xd8") or not frame.endswith(b"\xff\xd9"):
             raise ValueError("Invalid JPEG part")
         received_at = time.monotonic()
-        orientation = self.rotation, self.show_timestamp, self.live_overlays, self.recording_overlays
+        orientation = self.rotation, self.show_timestamp, self.live_overlays, self.recording_overlays, self.live_max_resolution
         live = self._active_overlays(self.live_overlays)
         recording = self._active_overlays(self.recording_overlays)
         rendered, recorded = await self._render_variants(frame, self.rotation, live, recording)
@@ -220,7 +221,7 @@ class LegacyCamStreamHub:
         self._latest_frame = frame
         self._last_frame_at = received_at
         self._set_online(True)
-        if orientation == (self.rotation, self.show_timestamp, self.live_overlays, self.recording_overlays):
+        if orientation == (self.rotation, self.show_timestamp, self.live_overlays, self.recording_overlays, self.live_max_resolution):
             self._latest_display_frame = rendered
             self._latest_recording_frame = recorded
             self._fan_out(self._subscribers, rendered)
@@ -250,10 +251,10 @@ class LegacyCamStreamHub:
         timestamp = None
         if self.show_timestamp:
             timestamp = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-        if not rotation and not timestamp and not any(live) and not any(recording):
+        if not rotation and not timestamp and not any(live) and not any(recording) and not self.live_max_resolution:
             return frame, frame
         return await self.hass.async_add_executor_job(
-            _render_variants, frame, rotation, timestamp, live, recording,
+            _render_variants, frame, rotation, timestamp, live, recording, self.live_max_resolution,
         )
 
     def set_orientation(self, rotation, show_timestamp):
@@ -261,6 +262,11 @@ class LegacyCamStreamHub:
             self._latest_display_frame = self._latest_recording_frame = None
         self.rotation = rotation
         self.show_timestamp = show_timestamp
+
+    def set_live_resolution(self, value):
+        if value != self.live_max_resolution:
+            self._latest_display_frame = None
+            self.live_max_resolution = value
 
     def set_overlays(self, live, recording):
         if (live, recording) != (self.live_overlays, self.recording_overlays):
@@ -296,21 +302,28 @@ class LegacyCamStreamHub:
             queue.put_nowait(frame)
 
 
-def _render_variants(frame, rotation, timestamp, live, recording):
-    rendered = _render_frame(frame, rotation, timestamp, *live)
-    if live == recording:
+def _render_variants(frame, rotation, timestamp, live, recording, live_resolution=None):
+    rendered = _render_frame(frame, rotation, timestamp, *live, max_resolution=live_resolution)
+    if live == recording and not live_resolution:
         return rendered, rendered
     return rendered, _render_frame(frame, rotation, timestamp, *recording)
 
 
-def _render_frame(frame, rotation, timestamp, motion, boxes=()):
+def _render_frame(frame, rotation, timestamp, motion, boxes=(), *, max_resolution=None):
     from PIL import Image, ImageDraw, ImageFont
 
-    if not rotation and not timestamp and not motion and not boxes:
+    decorate = rotation or timestamp or motion or boxes
+    if not decorate and not max_resolution:
         return frame
 
     with Image.open(BytesIO(frame)) as image:
+        limit = int(max_resolution.removesuffix("p")) if max_resolution else min(image.size)
+        if not decorate and min(image.size) <= limit:
+            return frame
         rgb = image.convert("RGB")
+        if min(rgb.size) > limit:
+            factor = limit / min(rgb.size)
+            rgb = rgb.resize(tuple(round(length * factor) for length in rgb.size), Image.Resampling.LANCZOS)
         line = max(2, min(rgb.size) // 95)
         if rotation:
             rgb = rgb.transpose({

@@ -26,8 +26,20 @@ jobs:
           cache-dependency-path: tuya-video/go.sum
       - name: Test and build the local Tuya video readers
         run: bash tuya-video/build.sh
-      - name: Check the panel and smoke test on Home Assistant Core 2026.12.2
-        run: bash tests/run-smoke.sh
+      - name: Exercise camera inputs, live settings and faults in Home Assistant
+        run: bash tests/run-ha.sh
+      - uses: actions/checkout@v4
+        with:
+          repository: make-all/tuya-local
+          ref: '2026.12.0'
+          path: .ci/tuya-local
+          persist-credentials: false
+      - name: Verify native Tuya Local onboarding
+        run: |
+          python3 -m pip download --only-binary=:all: --no-deps --dest "$RUNNER_TEMP" tinytuya==1.22.0
+          bash tests/check-tuya-local.sh "$PWD/.ci/tuya-local/custom_components/tuya_local" "$RUNNER_TEMP/tinytuya-1.22.0-py3-none-any.whl"
+      - name: Verify the detector image and its offline HTTP API
+        run: bash tests/check-detector.sh
       - name: Package the integration
         run: |
           set -euo pipefail
@@ -37,12 +49,14 @@ jobs:
           fi
           (cd custom_components/legacycam && zip -qr ../../legacycam.zip . -x '*/__pycache__/*' '*.pyc')
           zip -qr legacycam-detector.zip detector -x '*/__pycache__/*' '*.pyc'
+          zip -qr legacycam-ha-tests.zip tests custom_components detector hacs.json .github/workflows/release.yml -x '*/__pycache__/*' '*.pyc'
       - uses: actions/upload-artifact@v4
         with:
           name: legacycam
           path: |
             legacycam.zip
             legacycam-detector.zip
+            legacycam-ha-tests.zip
           if-no-files-found: error
 
   release:
@@ -58,4 +72,4 @@ jobs:
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes legacycam.zip legacycam-detector.zip
+        run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes legacycam.zip legacycam-detector.zip legacycam-ha-tests.zip

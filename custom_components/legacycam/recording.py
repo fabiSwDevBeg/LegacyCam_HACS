@@ -3,11 +3,14 @@
 import asyncio
 import contextlib
 from datetime import datetime, timezone
+from io import BytesIO
 import os
 from pathlib import Path
 import re
 import time
 from uuid import uuid4
+
+from PIL import Image
 
 CLIP_NAME = re.compile(r"legacycam_(\d{8}_\d{6})(?:_[0-9a-f]{12})?(?P<motion>_●)?\.mp4")
 
@@ -95,15 +98,22 @@ def _scale_args(max_resolution):
     )]
 
 
+def _frame_size(frame):
+    with Image.open(BytesIO(frame)) as image:
+        return image.size
+
+
 async def record_stream(
     hass, frames, root, ffmpeg, segment_seconds, started, *,
-    max_resolution=None, speed="1x", motion_state=lambda: (False, 0),
+    max_resolution=None, speed="1x", motion_state=lambda: (False, 0), first_frame=None,
 ):
-    """Write one clip and atomically publish it with the motion marker if needed."""
-    frame = await frames.get()
+    """Write one clip and return the first frame of the next clip at a size change."""
+    frame = first_frame
     while frame is None:
         frame = await frames.get()
 
+    frame_size = await hass.async_add_executor_job(_frame_size, frame)
+    next_clip_frame = None
     motion, initial_motion_sequence = motion_state()
     deadline = time.monotonic() + segment_seconds
     await hass.async_add_executor_job(root.mkdir, 0o700, True, True)
@@ -135,6 +145,9 @@ async def record_stream(
         while frame is not None:
             now = time.monotonic()
             if now >= next_frame_at:
+                if sent and await hass.async_add_executor_job(_frame_size, frame) != frame_size:
+                    next_clip_frame = frame
+                    break
                 next_frame_at = now + 0.19
                 process.stdin.write(frame)
                 sent = True
@@ -161,3 +174,4 @@ async def record_stream(
 
     if process.returncode:
         raise RuntimeError(f"FFmpeg exited with status {process.returncode}")
+    return next_clip_frame

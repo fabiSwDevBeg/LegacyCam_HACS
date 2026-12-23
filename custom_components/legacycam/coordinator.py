@@ -22,7 +22,7 @@ from .const import (
     CONF_RECORDING_DURATION_HOURS,
     CONF_RECORDING_MAX_RESOLUTION,
     CONF_RECORDING_PATH,
-    CONF_RECORDING_QUALITY_ENABLED,
+    resolution_scope,
     CONF_RECORDING_RETENTION_HOURS,
     CONF_RECORDING_SEGMENT_SECONDS,
     CONF_RECORDING_TIMEOUT_ENABLED,
@@ -75,6 +75,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
         else:
             self.stream = LegacyCamStreamHub(hass, self.ip, self.token, show_timestamp=show_timestamp)
         self.stream.rotation = self.rotation
+        self.stream.set_live_resolution(self.live_max_resolution)
         self.stream.set_state_callback(self._publish_runtime_state)
 
         key = f"{DOMAIN}.{entry.entry_id}"
@@ -218,6 +219,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
                 await self._cancel_task("_recording_task")
                 self.stream.set_orientation(self.rotation, show_timestamp)
                 self._start_recording()
+            self.stream.set_live_resolution(self.live_max_resolution)
             self._publish_runtime_state()
 
     async def _async_configure_paths(self):
@@ -295,19 +297,21 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
 
     async def _recording_loop(self):
         queue = self.stream.subscribe(recording=True)
+        first_frame = None
         try:
             while self.recording_enabled:
                 try:
                     ffmpeg = await self.hass.async_add_executor_job(shutil.which, "ffmpeg")
                     if ffmpeg is None:
                         raise RuntimeError("FFmpeg was not found on the Home Assistant server")
-                    await record_stream(
+                    first_frame = await record_stream(
                         self.hass, queue, self.recording_path, ffmpeg,
                         self._active_segment_seconds, self._recording_started,
                         max_resolution=self._active_resolution, speed=self._active_speed,
-                        motion_state=self._recording_motion_state,
+                        motion_state=self._recording_motion_state, first_frame=first_frame,
                     )
                 except Exception as err:
+                    first_frame = None
                     error = str(err) or type(err).__name__
                     if error != self.recording_error:
                         _LOGGER.warning("LegacyCam recording %s: %s", self.address, error)
@@ -516,8 +520,18 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
 
     @property
     def recording_max_resolution(self):
-        if not self.entry.options.get(CONF_RECORDING_QUALITY_ENABLED, False):
-            return None
+        if resolution_scope(self.entry.options) in ("recording", "both"):
+            return self._selected_max_resolution
+        return None
+
+    @property
+    def live_max_resolution(self):
+        if resolution_scope(self.entry.options) in ("live", "both"):
+            return self._selected_max_resolution
+        return None
+
+    @property
+    def _selected_max_resolution(self):
         value = self.entry.options.get(CONF_RECORDING_MAX_RESOLUTION, DEFAULT_RECORDING_MAX_RESOLUTION)
         return value if value in RECORDING_RESOLUTIONS else DEFAULT_RECORDING_MAX_RESOLUTION
 

@@ -154,18 +154,17 @@
             "name": "Recordings",
             "data": {
               "recording_segment_seconds": "Recording segment length (seconds)",
-              "recording_quality_enabled": "Limit recording quality",
-              "recording_max_resolution": "Maximum recording resolution",
+              "recording_max_resolution": "Maximum resolution",
               "recording_timeout_enabled": "Enable recording timeout",
               "recording_duration_hours": "Recording timeout (hours)",
               "recording_retention_hours": "Keep recordings for (hours)",
               "recording_path": "Recording directory",
-              "recording_speed": "Playback speed of new clips"
+              "recording_speed": "Playback speed of new clips",
+              "resolution_scope": "Apply resolution limit to"
             },
             "data_description": {
               "recording_segment_seconds": "Completed clips appear in the LegacyCam sidebar panel.",
-              "recording_quality_enabled": "Reduce the resolution of new clips. Live video, snapshots and motion detection stay unchanged.",
-              "recording_max_resolution": "The limit applies to the shorter side when enabled. Smaller images keep their original resolution.",
+              "recording_max_resolution": "Caps the shorter side of the selected output. Smaller sources keep their original resolution.",
               "recording_timeout_enabled": "Enable automatic recording stop after the configured duration.",
               "recording_duration_hours": "0 means unlimited. With the timeout disabled, recording continues until the switch is turned off.",
               "recording_retention_hours": "Applies independently of whether recording is enabled.",
@@ -216,6 +215,16 @@
       "already_configured": "This camera is already configured.",
       "invalid_path": "Choose a directory outside Home Assistant's public www directory.",
       "invalid_detector_url": "Enter a valid HTTP or HTTPS detector URL without embedded credentials."
+    }
+  },
+  "selector": {
+    "resolution_scope": {
+      "options": {
+        "none": "None",
+        "recording": "Recordings only",
+        "live": "Live and dashboard only",
+        "both": "Live and recordings"
+      }
     }
   }
 }

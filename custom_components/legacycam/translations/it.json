@@ -154,18 +154,17 @@
             "name": "Registrazioni",
             "data": {
               "recording_segment_seconds": "Durata di ogni clip (secondi)",
-              "recording_quality_enabled": "Limita la qualità delle registrazioni",
-              "recording_max_resolution": "Risoluzione massima delle registrazioni",
+              "recording_max_resolution": "Risoluzione massima",
               "recording_timeout_enabled": "Abilita timeout di registrazione",
               "recording_duration_hours": "Timeout di registrazione (ore)",
               "recording_retention_hours": "Conserva le registrazioni per (ore)",
               "recording_path": "Cartella registrazioni",
-              "recording_speed": "Velocità di riproduzione delle nuove clip"
+              "recording_speed": "Velocità di riproduzione delle nuove clip",
+              "resolution_scope": "Applica il limite di risoluzione a"
             },
             "data_description": {
               "recording_segment_seconds": "Le clip chiuse appaiono nel pannello LegacyCam nella barra laterale.",
-              "recording_quality_enabled": "Riduce la risoluzione delle nuove clip. La diretta, le istantanee e il rilevamento del movimento restano invariati.",
-              "recording_max_resolution": "Il limite si applica al lato corto solo se attivo. Le immagini più piccole mantengono la risoluzione originale.",
+              "recording_max_resolution": "Limite sul lato corto. Si applica all’uscita scelta e mantiene la risoluzione delle sorgenti più piccole.",
               "recording_timeout_enabled": "Ferma automaticamente la registrazione al termine della durata configurata.",
               "recording_duration_hours": "0 equivale a infinito. Con il timeout disabilitato la registrazione continua finché non spegni l’interruttore.",
               "recording_retention_hours": "Vale anche quando l’interruttore Registrazione è spento.",
@@ -216,6 +215,16 @@
       "already_configured": "Questa telecamera è già configurata.",
       "invalid_path": "Scegli una cartella fuori dalla directory pubblica www di Home Assistant.",
       "invalid_detector_url": "Inserisci un URL HTTP o HTTPS valido per il servizio di rilevamento, senza credenziali incorporate."
+    }
+  },
+  "selector": {
+    "resolution_scope": {
+      "options": {
+        "none": "Nessuna",
+        "recording": "Solo registrazioni",
+        "live": "Solo diretta e card",
+        "both": "Diretta e registrazioni"
+      }
     }
   }
 }

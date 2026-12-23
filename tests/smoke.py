@@ -23,6 +23,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers import entity_registry as er
 
+from harness import clip_size, configure_options, start_flow, wait_for
 from simulate_camera import DEFAULT_TOKEN, SimulatedCamera, jpeg_frame, part
 
 
@@ -34,18 +35,6 @@ def assert_timestamp(frame):
         left, top, right, bottom = bounds
         assert image.width // 2 < left < right <= image.width
         assert image.height * 9 // 10 < top < bottom <= image.height
-
-
-async def wait_for(predicate):
-    async with asyncio.timeout(12):
-        while not predicate():
-            await asyncio.sleep(0.1)
-
-
-def clip_size(path):
-    with av.open(str(path)) as clip:
-        frame = next(clip.decode(video=0))
-        return frame.width, frame.height
 
 
 async def check_recording_speeds(hass):
@@ -76,32 +65,6 @@ async def check_recording_speeds(hass):
     for speed, duration in zip(speeds, durations):
         assert abs(duration - durations[0] / float(speed[:-1])) < 0.8, (speed, durations)
     print("Verified MP4 playback durations at all four speeds.")
-
-
-async def start_flow(hass, mode):
-    menu = await hass.config_entries.flow.async_init("legacycam", context={"source": "user"})
-    assert menu["type"] is FlowResultType.MENU
-    return await hass.config_entries.flow.async_configure(menu["flow_id"], {"next_step_id": mode})
-
-
-async def configure_options(hass, flow, values):
-    fields = {"connection": {}, "video": {}, "recording": {}, "motion": {}, "overlays": {}}
-    for key, value in values.items():
-        if key.startswith(("show_", "record_")) and key != "show_timestamp":
-            group = "overlays"
-        elif key.startswith("recording_"):
-            group = "recording"
-        elif key.startswith(("motion_", "detect_")) or key in ("detector_url", "allow_motion_detection"):
-            group = "motion"
-        elif key in ("rotation", "show_timestamp"):
-            group = "video"
-        else:
-            group = "connection"
-        fields[group][key] = value
-    available = {str(key) for key in flow["data_schema"].schema}
-    return await hass.config_entries.options.async_configure(
-        flow["flow_id"], {key: fields[key] for key in available}
-    )
 
 
 class SourceCamera(ha_camera.Camera):
@@ -267,7 +230,7 @@ async def check_source(hass, auth, iphone):
     })
     assert updated["type"] is FlowResultType.CREATE_ENTRY, updated
     assert not {"ip", "access_token", "motion_flash_hold_seconds"} & entry.options.keys()
-    assert entry.options["recording_quality_enabled"] is False
+    assert entry.options["resolution_scope"] == "none"
     assert entry.options["recording_max_resolution"] == "720p"
     coordinator = hass.data["legacycam"][entry.entry_id]["coordinator"]
     await wait_for(lambda: coordinator.stream.connected)
@@ -295,7 +258,7 @@ async def check_source(hass, auth, iphone):
             assert coordinator._recording_task is recording_task
             assert coordinator.recording_max_resolution is None
             options = await hass.config_entries.options.async_init(entry.entry_id)
-            await configure_options(hass, options, {"recording_quality_enabled": True}
+            await configure_options(hass, options, {"resolution_scope": "recording"}
             )
             await wait_for(lambda: hass.states.get(cam["recording"]).attributes.get("max_resolution") == "144p")
             assert coordinator._recording_started_at == started

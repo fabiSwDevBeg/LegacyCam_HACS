@@ -12,9 +12,9 @@ from PIL import Image
 DEFAULT_TOKEN = "legacycam-smoke-test-token"
 
 
-def jpeg_frame(color):
+def jpeg_frame(color, *, size=(352, 288), quality=75):
     image = BytesIO()
-    Image.new("RGB", (352, 288), color).save(image, "JPEG")
+    Image.new("RGB", size, color).save(image, "JPEG", quality=quality)
     return image.getvalue()
 
 
@@ -45,6 +45,12 @@ class SimulatedCamera:
         self.flash_commands = []
         self.requests = []
         self.max_streams = 0
+        self.frame_interval = 0.2
+        self.fault = None
+
+    def configure_video(self, *, size, quality, fps, color="red"):
+        self.jpeg = jpeg_frame(color, size=size, quality=quality)
+        self.frame_interval = 1 / fps
 
     async def handle(self, reader, writer):
         try:
@@ -70,6 +76,9 @@ class SimulatedCamera:
                 await respond(writer, "426 Upgrade Required")
                 return
 
+            if self.fault == "unavailable":
+                await respond(writer, "503 Service Unavailable")
+                return
             self.active.add(writer)
             self.max_streams = max(self.max_streams, len(self.active))
             writer.write(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: legacycam/1\r\n\r\n")
@@ -84,10 +93,13 @@ class SimulatedCamera:
                     jpeg = self.illuminated_jpeg
                 elif self._motion_jpeg and int((now - self._started_at) / 8) % 2:
                     jpeg = self._motion_jpeg
-                writer.write(part("image/jpeg", jpeg))
+                if self.fault == "corrupt":
+                    jpeg = b"invalid-frame"
+                if self.fault != "stall":
+                    writer.write(part("image/jpeg", jpeg))
                 await writer.drain()
                 try:
-                    line = await asyncio.wait_for(reader.readline(), timeout=0.2)
+                    line = await asyncio.wait_for(reader.readline(), timeout=self.frame_interval)
                 except asyncio.TimeoutError:
                     continue
                 if line not in (b"flash 0\n", b"flash 1\n"):
@@ -115,13 +127,18 @@ class SimulatedCamera:
         writer.write(part("application/json", json.dumps(status).encode()))
 
     def disconnect(self):
-        for writer in self.active:
+        for writer in tuple(self.active):
             writer.close()
 
 
 async def serve(args):
     camera = SimulatedCamera(args.token, motion=args.motion)
-    camera.illuminated_jpeg = jpeg_frame("white")
+    size = tuple(map(int, args.resolution.split("x")))
+    camera.configure_video(size=size, quality=args.quality, fps=args.fps)
+    camera.illuminated_jpeg = jpeg_frame("white", size=size, quality=args.quality)
+    if args.motion:
+        camera._motion_jpeg = jpeg_frame("black", size=size, quality=args.quality)
+    camera.fault = args.fault
     server = await asyncio.start_server(camera.handle, args.host, args.port)
     async with server:
         address, port = server.sockets[0].getsockname()[:2]
@@ -135,8 +152,15 @@ def main():
     parser.add_argument("--port", type=int, default=8080, help="Listen port (default: 8080 for Home Assistant)")
     parser.add_argument("--token", default=DEFAULT_TOKEN, help="Access token (default: %(default)s)")
     parser.add_argument("--motion", action="store_true", help="Alternate between two scenes every 8 seconds")
+    parser.add_argument("--resolution", choices=["352x288", "640x480", "1280x720", "1920x1080"], default="352x288")
+    parser.add_argument("--quality", type=int, default=75, metavar="1–100")
+    parser.add_argument("--fps", type=int, default=5, metavar="1–30")
+    parser.add_argument("--fault", choices=["unavailable", "corrupt", "stall"])
+    args = parser.parse_args()
+    if not 1 <= args.quality <= 100 or not 1 <= args.fps <= 30:
+        parser.error("quality must be 1–100 and fps 1–30")
     try:
-        asyncio.run(serve(parser.parse_args()))
+        asyncio.run(serve(args))
     except KeyboardInterrupt:
         pass
 

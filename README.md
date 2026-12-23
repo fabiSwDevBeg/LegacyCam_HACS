@@ -58,7 +58,8 @@ Use the included examples for history cards and Companion App notifications. [Mo
 - Each camera has one **Recording** switch shared by every dashboard and automation. It stays enabled through camera outages, integration reloads and HA restarts. Recording resumes as soon as the camera sends frames again. The switch can be operated while the camera is offline.
 - **Enable recording timeout** defaults to off. When enabled with a positive **Recording timeout (hours)**, it turns off the recording switch after that duration, measured from activation. A value of **0** means unlimited. The start time is kept across restarts. An existing positive duration is carried over as an enabled timeout.
 - **Recording segment length** defaults to 30 seconds. **Keep recordings for** defaults to two hours and applies to completed clips even when recording is disabled. Timeout and retention are independent.
-- **Limit recording quality** is off by default. Choose a **Maximum recording resolution** of 144p, 240p, 360p, 480p, 720p (default), 1080p, 1440p or 2160p. FFmpeg caps the shorter side of each recorded frame while preserving the aspect ratio. Smaller sources stay at their original resolution. Live video, snapshots and motion detection are unchanged. Changing the active limit closes the current clip and starts a new one without resetting the recording timer.
+- Set **Apply resolution limit to** to **None**, **Recordings only**, **Live and dashboard only** or **Live and recordings**. Choose a **Maximum resolution** from 144p to 2160p. The original source frames still feed detection. LegacyCam preserves the aspect ratio and leaves sources below the limit at their original resolution. Existing recording limits carry over as **Recordings only**.
+- A change in the input frame dimensions closes the current MP4 and starts another with the new dimensions. Recording stays enabled and its timeout keeps running.
 - **Playback speed** can be **0.5x**, **1x** (default), **2x** or **3x** for new clips. Segment length, recording timeout and retention use real time. Clips with detected motion have a `_●` suffix and a red dot in the recordings panel, even with the timestamp disabled.
 - **Recording directory** defaults to `legacycam/recordings` relative to the HA configuration directory. Each camera gets its own private subdirectory. You can configure a writable volume mounted in HA. The server needs FFmpeg with libx264. Recording errors appear on the recording switch.
 - In the HA sidebar, open **LegacyCam**, select a camera, set **From** and **To**, then choose **Find recordings**. The panel lists clips that overlap the selected interval and plays them inside HA. All times are shown in your browser's local time zone. The panel and playback endpoint are available to HA administrators.
@@ -72,7 +73,7 @@ Use the included examples for history cards and Companion App notifications. [Mo
 <!-- ha-marketplace:exclude-start -->
 ## Tests
 
-Run the same checks as the release workflow with Node.js and Docker. The smoke test starts a temporary Home Assistant instance and a simulated camera, then exercises live video, snapshots, torch control, motion, recordings and the timestamp.
+Run the Home Assistant tests with `bash tests/run-ha.sh`. The suite covers live streams and snapshots, Tuya video, changes while recording, and disconnected, corrupt and stalled camera inputs. Releases include the test sources, and the release workflow also checks the Tuya onboarding and local detector. [Test matrix and commands](tests/README.md)
 
 ```sh
 bash tests/run-smoke.sh
