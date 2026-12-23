@@ -14,6 +14,8 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
     entities = [
         LegacyCamMotionScoreSensor(coordinator, ip, name),
+        LegacyCamDetectionCount(coordinator, ip, name, "faces"),
+        LegacyCamDetectionCount(coordinator, ip, name, "people"),
         LegacyCamConnectionCounter(coordinator, ip, name, "online"),
         LegacyCamConnectionCounter(coordinator, ip, name, "offline"),
     ]
@@ -115,6 +117,25 @@ class LegacyCamMotionScoreSensor(LegacyCamSensor):
     @property
     def native_unit_of_measurement(self):
         return PERCENTAGE
+
+
+class LegacyCamDetectionCount(LegacyCamSensor):
+    _attr_state_class = SensorStateClass.MEASUREMENT
+
+    def __init__(self, coordinator, ip, device_name, kind):
+        super().__init__(coordinator, ip, device_name)
+        self._kind = kind
+        self._attr_name = f"LegacyCam {kind.title()} Found"
+        self._attr_unique_id = f"legacycam_{kind}_found_{ip}"
+
+    @property
+    def available(self):
+        return self.native_value is not None
+
+    @property
+    def native_value(self):
+        data = self.coordinator.data or {}
+        return data.get("detection_counts", {}).get(self._kind)
 
 
 class LegacyCamConnectionCounter(LegacyCamSensor):

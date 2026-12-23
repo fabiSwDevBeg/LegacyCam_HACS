@@ -24,6 +24,12 @@ Gli esempi si riferiscono a una telecamera. Usa gli identificativi della tua ist
 
 Lo storico parte dall’attivazione del sensore. La card distingue movimento, nessun movimento, rilevamento spento, telecamera offline e dati non disponibili. Attiva **Motion Detection** per registrare i cambiamenti di movimento.
 
+## Cronologia di volti e persone
+
+LegacyCam crea automaticamente i sensori **LegacyCam Faces Found** e **LegacyCam People Found** per ogni telecamera. Non servono sensori template. Ogni valore conta i rilevamenti nell’ultimo fotogramma analizzato. Il valore `0` indica una risposta valida senza rilevamenti. Il sensore è `unavailable` quando il rilevamento corrispondente è spento, la telecamera è offline o il servizio locale non risponde.
+
+Aggiungi i due sensori alla card diagnostica oppure usa [vision-history-card.yaml](vision-history-card.yaml). Sostituisci gli ID di esempio con quelli elencati nel dispositivo LegacyCam. Ripeti per ogni telecamera. Il Recorder di Home Assistant registra gli stati dall’attivazione della nuova versione.
+
 ## Notifiche sul telefono
 
 Crea un’automazione vuota, apri **Modifica in YAML** e incolla [motion-notification.yaml](motion-notification.yaml). Aggiorna il sensore di movimento, l’azione `notify.mobile_app_…` e l’ID della camera nell’URL. Ogni automazione manda un avviso al primo movimento e aspetta un minuto prima di accettarne un altro.

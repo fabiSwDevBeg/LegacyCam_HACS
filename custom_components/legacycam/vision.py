@@ -17,8 +17,13 @@ async def detect_objects(stream, url, kinds):
         connector = TCPConnector(resolver=ThreadedResolver(), limit=1)
         async with ClientSession(connector=connector, timeout=ClientTimeout(total=3)) as session:
             while True:
-                frame = await queue.get()
+                try:
+                    async with asyncio.timeout(3):
+                        frame = await queue.get()
+                except TimeoutError:
+                    frame = None
                 if frame is None:
+                    stream.set_detections({})
                     continue
                 captured = time.monotonic()
                 rotation = stream.rotation
@@ -41,12 +46,10 @@ async def detect_objects(stream, url, kinds):
                 else:
                     failed = False
                 if stream.connected and rotation == stream.rotation and generation == stream.connection_generation:
-                    stream.detections = detections
-                    stream.detections_at = captured
+                    stream.set_detections(detections, captured)
                 await asyncio.sleep(max(0, 1 - (time.monotonic() - captured)))
     finally:
-        stream.detections.clear()
-        stream.detections_at = 0
+        stream.set_detections({})
         stream.unsubscribe(queue)
 
 
@@ -54,7 +57,10 @@ def _boxes(payload, kinds):
     output = {}
     for kind in kinds:
         valid = []
-        for box in payload.get(kind, [])[:32]:
+        boxes = payload[kind]
+        if not isinstance(boxes, list):
+            raise ValueError("Invalid detection list")
+        for box in boxes[:32]:
             if len(box) == 4 and all(isinstance(point, (float, int)) and 0 <= point <= 1 for point in box):
                 x1, y1, x2, y2 = box
                 if x1 < x2 and y1 < y2:

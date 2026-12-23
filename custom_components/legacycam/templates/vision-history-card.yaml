@@ -1,0 +1,8 @@
+type: history-graph
+title: LegacyCam · Volti e persone
+hours_to_show: 24
+entities:
+  - entity: sensor.legacycam_faces_found
+    name: Volti
+  - entity: sensor.legacycam_people_found
+    name: Persone

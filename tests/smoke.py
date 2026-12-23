@@ -338,12 +338,14 @@ async def check_source(hass, auth, iphone):
     from aiohttp import web
 
     vision_requests = []
+    vision_response = {"faces": [[0.1, 0.1, 0.5, 0.5]], "people": [[0.5, 0.3, 0.8, 0.8]]}
+    vision_status = 200
 
     async def fake_detector(request):
         assert request.query["kinds"] == "faces,people"
         assert (await request.read()).startswith(b"\xff\xd8")
         vision_requests.append(True)
-        return web.json_response({"faces": [[0.1, 0.1, 0.5, 0.5]], "people": [[0.5, 0.3, 0.8, 0.8]]})
+        return web.json_response(vision_response, status=vision_status)
 
     app = web.Application()
     app.router.add_post("/detect", fake_detector)
@@ -410,6 +412,20 @@ async def check_source(hass, auth, iphone):
                 assert pixel(saved, 220, 86)[1] > 100  # Green person rectangle.
                 assert pixel(live, 220, 86)[1] < 60
 
+        faces = registry.async_get_entity_id("sensor", "legacycam", f"legacycam_faces_found_{key}")
+        people = registry.async_get_entity_id("sensor", "legacycam", f"legacycam_people_found_{key}")
+        assert hass.states.get(faces).state == hass.states.get(people).state == "1"
+        vision_response = {"faces": [], "people": []}
+        await wait_for(lambda: hass.states.get(faces).state == hass.states.get(people).state == "0")
+        vision_status = 503
+        await wait_for(lambda: hass.states.get(faces).state == hass.states.get(people).state == "unavailable")
+        vision_response = {"faces": [[0.1, 0.1, 0.5, 0.5]], "people": []}
+        vision_status = 200
+        await wait_for(lambda: hass.states.get(faces).state == "1" and hass.states.get(people).state == "0")
+        options = await hass.config_entries.options.async_init(entry.entry_id)
+        await configure_options(hass, options, {"detect_faces": False, "detect_people": False})
+        await wait_for(lambda: hass.states.get(faces).state == hass.states.get(people).state == "unavailable")
+        assert original_connections == 1
         await coordinator.async_set_recording_enabled(False)
         assert await hass.config_entries.async_unload(entry.entry_id)
     finally:

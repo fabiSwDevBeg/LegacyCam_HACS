@@ -351,6 +351,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
             "motion_elapsed_seconds": self.motion_elapsed_seconds,
             "motion_detected": self.motion_detected,
             "motion_score": self.motion_score,
+            "detection_counts": self.stream.detection_counts(),
             "recording": self.recording_enabled,
             "recording_path": str(self.recording_path),
             "recording_error": self.recording_error,
