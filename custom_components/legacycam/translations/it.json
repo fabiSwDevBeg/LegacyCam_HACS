@@ -5,7 +5,8 @@
         "title": "Scegli la sorgente video",
         "menu_options": {
           "iphone": "iPhone con LegacyCam",
-          "home_assistant": "Telecamera già presente in Home Assistant"
+          "home_assistant": "Telecamera già presente in Home Assistant",
+          "tuya_local": "Tuya Local · Video LAN sperimentale"
         }
       },
       "iphone": {
@@ -24,6 +25,21 @@
           "source_camera": "Telecamera sorgente",
           "name": "Nome della nuova telecamera"
         }
+      },
+      "tuya_local": {
+        "title": "Collega una telecamera Tuya Local",
+        "description": "Un SDK non ufficiale usa l’account Smart Life per ottenere le credenziali video iniziali. Home Assistant salva l’ID utente e la password video P2P. La password dell’account non viene conservata. Il video passa solo in LAN. La compatibilità dipende dal firmware.",
+        "data": {
+          "tuya_entry": "Dispositivo Tuya Local",
+          "name": "Nome della nuova telecamera",
+          "email": "Email Smart Life",
+          "password": "Password Smart Life",
+          "country_code": "Prefisso internazionale",
+          "region": "Regione dell’account"
+        },
+        "data_description": {
+          "region": "eu per Europa, we per Europa occidentale, us per Stati Uniti, cn per Cina e in per India."
+        }
       }
     },
     "error": {
@@ -32,10 +48,13 @@
       "invalid_address": "Inserisci un indirizzo IPv4 o un nome sulla LAN senza porta.",
       "invalid_token": "Usa 16–128 lettere, cifre o i caratteri . _ ~ -.",
       "already_configured": "Questa telecamera è già configurata.",
-      "invalid_source": "Scegli una telecamera esistente di un’altra integrazione."
+      "invalid_source": "Scegli una telecamera esistente di un’altra integrazione.",
+      "tuya_auth": "Autorizzazione video non riuscita. Verifica account, prefisso, regione e supporto P2P della telecamera."
     },
     "abort": {
-      "already_configured": "Questa telecamera è già configurata."
+      "already_configured": "Questa telecamera è già configurata.",
+      "no_tuya_camera": "Configura prima una telecamera in Tuya Local con IP privato e protocollo 3.3, 3.4 o 3.5.",
+      "missing_tuya_reader": "Installa il pacchetto completo LegacyCam per Linux amd64 o arm64 con il lettore Tuya."
     }
   },
   "options": {

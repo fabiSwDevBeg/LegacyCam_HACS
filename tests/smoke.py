@@ -8,6 +8,8 @@ from pathlib import Path
 import shutil
 import tempfile
 import time
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import aiohttp
 from PIL import Image
@@ -57,6 +59,76 @@ class SourceCamera(ha_camera.Camera):
 
     async def stream_source(self):
         return self.url
+
+
+async def check_tuya(hass):
+    from custom_components.legacycam import config_flow, tuya_video
+
+    if (Path(tuya_video.__file__).parent / "bin").is_dir():
+        program = await hass.async_add_executor_job(tuya_video.reader_path)
+        proc = await asyncio.create_subprocess_exec(str(program), stdin=asyncio.subprocess.PIPE)
+        await proc.communicate(b"{}")
+        assert proc.returncode == 2
+
+    source = SimpleNamespace(
+        domain="tuya_local", title="LSC", entry_id="test-source", disabled_by=None,
+        data={"host": "192.168.1.10", "device_id": "device", "local_key": "0123456789abcdef",
+              "protocol_version": 3.52}, options={},
+    )
+    assert tuya_video.local_settings(source)["Version"] == "3.5"
+    source.options = {"host": "192.168.1.11"}
+    assert tuya_video.local_settings(source)["Host"] == "192.168.1.11"
+    night = SimpleNamespace(domain="select", translation_key="night_vision", entity_id="select.kitchen_night")
+    privacy = SimpleNamespace(domain="switch", translation_key=None, unique_id="test_camera_privacy",
+                              entity_id="switch.kitchen_privacy")
+    hass.states.async_set(privacy.entity_id, "on")
+    original = er.async_entries_for_config_entry
+
+    def entities(registry, key):
+        return [night, privacy] if key == source.entry_id else original(registry, key)
+
+    # Simulate the LAN helper's stdout with a local H.264 encoder. No cloud login or live keys.
+    helper = Path(hass.config.config_dir) / "fake-reader"
+    helper.write_text(
+        "#!/bin/sh\ncat >/dev/null\nexec ffmpeg -v error -re -f lavfi -i color=red:s=320x240:r=8 "
+        "-c:v libx264 -tune zerolatency -f h264 pipe:1\n"
+    )
+    helper.chmod(0o700)
+    with (
+        patch.object(er, "async_entries_for_config_entry", entities),
+        patch.object(config_flow, "camera_entries", return_value={source.entry_id: source}),
+        patch.object(config_flow, "authorize", return_value={"tuya_uid": "uid", "video_password": "video"}) as auth,
+        patch.object(tuya_video.TuyaStreamHub, "source", source),
+        patch.object(config_flow, "reader_path", return_value=helper),
+        patch.object(tuya_video, "reader_path", return_value=helper),
+    ):
+        flow = await start_flow(hass, "tuya_local")
+        result = await hass.config_entries.flow.async_configure(flow["flow_id"], {
+            "tuya_entry": source.entry_id, "email": "test@example.org", "password": "transient",
+            "region": "eu", "country_code": "39",
+        })
+        assert result["type"] is FlowResultType.CREATE_ENTRY, result
+        entry = result["result"]
+        assert not {"email", "password", "local_key", "device_id", "host"} & entry.data.keys()
+        coordinator = hass.data["legacycam"][entry.entry_id]["coordinator"]
+        assert not coordinator.stream._can_stream()
+        hass.states.async_set(privacy.entity_id, "off")
+        await wait_for(lambda: coordinator.stream.connected)
+        key = entry.data["entity_key"]
+        camera = er.async_get(hass).async_get_entity_id("camera", "legacycam", f"legacycam_{key}")
+        assert hass.states.get(camera).attributes["night_vision_entity"] == night.entity_id
+        with Image.open(BytesIO(await coordinator.stream.async_get_frame())) as image:
+            assert image.getpixel((0, 0))[0] > 230
+        options = await hass.config_entries.options.async_init(entry.entry_id)
+        await hass.config_entries.options.async_configure(options["flow_id"], {"motion_duration_hours": 3})
+        assert not {"ip", "access_token", "motion_flash_hold_seconds", "snapshot_interval"} & entry.options.keys()
+        hass.states.async_set(privacy.entity_id, "on")
+        await wait_for(lambda: not coordinator.stream.connected)
+        assert coordinator.stream._fresh_frame() is None
+        await hass.config_entries.async_reload(entry.entry_id)
+        auth.assert_awaited_once()
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    print("Verified Tuya configuration, local H.264 decoding, privacy and night vision binding.")
 
 
 async def check_source(hass, auth, iphone):
@@ -345,6 +417,7 @@ async def main():
             assert camera.requests.count(b"/stream") == 4
             assert set(camera.requests) == {b"/stream", b"/ping"}
             await check_source(hass, auth, camera_entity)
+            await check_tuya(hass)
             print("Verified one socket, video fan-out, torch, motion, recording and timestamps in snapshots, live video and clips.")
         finally:
             await hass.async_stop(force=True)

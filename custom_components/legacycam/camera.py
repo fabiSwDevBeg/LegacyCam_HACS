@@ -49,6 +49,12 @@ class LegacyCamCamera(CoordinatorEntity, Camera):
     def available(self):
         return self.coordinator.stream.connected
 
+    @property
+    def extra_state_attributes(self):
+        if self.coordinator.tuya_entry:
+            return {"night_vision_entity": self.coordinator.stream.night_vision_entity}
+        return None
+
     async def stream_source(self):
         return None
 

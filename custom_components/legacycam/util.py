@@ -11,6 +11,7 @@ from .const import (
     CONF_ACCESS_TOKEN,
     CONF_IP,
     CONF_SOURCE_CAMERA,
+    CONF_TUYA_ENTRY,
     DEFAULT_PORT,
     DEFAULT_TIMEOUT,
     DOMAIN,
@@ -92,9 +93,12 @@ async def test_camera(ip, token):
 
 
 def device_info(entry, name):
+    model = "Home Assistant Camera" if CONF_SOURCE_CAMERA in entry.data else MODEL
+    if CONF_TUYA_ENTRY in entry.data:
+        model = "Tuya Local Camera"
     return {
         "identifiers": {(DOMAIN, entity_key(entry))},
         "manufacturer": MANUFACTURER,
-        "model": "Home Assistant Camera" if CONF_SOURCE_CAMERA in entry.data else MODEL,
+        "model": model,
         "name": name,
     }

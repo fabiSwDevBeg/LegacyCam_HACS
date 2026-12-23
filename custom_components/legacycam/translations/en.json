@@ -5,7 +5,8 @@
         "title": "Choose a video source",
         "menu_options": {
           "iphone": "iPhone running LegacyCam",
-          "home_assistant": "Existing Home Assistant camera"
+          "home_assistant": "Existing Home Assistant camera",
+          "tuya_local": "Tuya Local · Experimental LAN video"
         }
       },
       "iphone": {
@@ -24,6 +25,21 @@
           "source_camera": "Source camera",
           "name": "New camera name"
         }
+      },
+      "tuya_local": {
+        "title": "Link a Tuya Local camera",
+        "description": "An unofficial SDK uses your Smart Life account to request the initial video credentials. Home Assistant stores the user ID and P2P video password and discards the account password. Video uses the LAN only. Compatibility depends on the camera firmware.",
+        "data": {
+          "tuya_entry": "Tuya Local device",
+          "name": "New camera name",
+          "email": "Smart Life email",
+          "password": "Smart Life password",
+          "country_code": "Country calling code",
+          "region": "Account region"
+        },
+        "data_description": {
+          "region": "eu for Europe, we for Western Europe, us for the US, cn for China and in for India."
+        }
       }
     },
     "error": {
@@ -32,10 +48,13 @@
       "invalid_address": "Enter an IPv4 address or LAN hostname without a port.",
       "invalid_token": "Use 16–128 letters, digits, or the characters . _ ~ -.",
       "already_configured": "This camera is already configured.",
-      "invalid_source": "Select an existing camera from another integration."
+      "invalid_source": "Select an existing camera from another integration.",
+      "tuya_auth": "Video authorization failed. Check your account, calling code, region and camera P2P support."
     },
     "abort": {
-      "already_configured": "This camera is already configured."
+      "already_configured": "This camera is already configured.",
+      "no_tuya_camera": "First set up a camera in Tuya Local with a private IPv4 address and protocol 3.3, 3.4 or 3.5.",
+      "missing_tuya_reader": "Install the complete LegacyCam package with the Tuya reader for Linux amd64 or arm64."
     }
   },
   "options": {

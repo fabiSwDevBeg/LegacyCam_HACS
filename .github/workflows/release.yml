@@ -18,6 +18,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: tuya-video/go.mod
+          cache-dependency-path: tuya-video/go.sum
+      - name: Test and build the local Tuya video readers
+        run: bash tuya-video/build.sh
       - name: Check the panel and smoke test on Home Assistant Core 2026.12.2
         run: bash tests/run-smoke.sh
       - name: Package the integration

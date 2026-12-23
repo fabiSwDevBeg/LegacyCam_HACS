@@ -1,2 +1,4 @@
 __pycache__/
 *.py[cod]
+
+/custom_components/legacycam/bin/

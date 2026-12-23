@@ -26,6 +26,7 @@ from .const import (
     CONF_RECORDING_TIMEOUT_ENABLED,
     CONF_SHOW_TIMESTAMP,
     CONF_SOURCE_CAMERA,
+    CONF_TUYA_ENTRY,
     DEFAULT_MOTION_DURATION_HOURS,
     DEFAULT_MOTION_FLASH_HOLD_SECONDS,
     DEFAULT_MOTION_SAMPLE_INTERVAL,
@@ -41,6 +42,7 @@ from .const import (
 from .entity_stream import CameraEntityStreamHub
 from .recording import is_public_root, prune_clips, record_stream, recording_root
 from .stream import LegacyCamStreamHub
+from .tuya_video import TuyaStreamHub
 from .util import configured_ip, configured_token
 
 _LOGGER = logging.getLogger(__name__)
@@ -52,9 +54,12 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
         self.ip = configured_ip(entry)
         self.token = configured_token(entry)
         self.entry = entry
-        self.source_camera = entry.data.get(CONF_SOURCE_CAMERA)
+        self.tuya_entry = entry.data.get(CONF_TUYA_ENTRY)
+        self.source_camera = entry.data.get(CONF_SOURCE_CAMERA) or self.tuya_entry
         show_timestamp = entry.options.get(CONF_SHOW_TIMESTAMP, False)
-        if self.source_camera:
+        if self.tuya_entry:
+            self.stream = TuyaStreamHub(hass, entry, show_timestamp=show_timestamp)
+        elif self.source_camera:
             self.stream = CameraEntityStreamHub(hass, entry, show_timestamp=show_timestamp)
         else:
             self.stream = LegacyCamStreamHub(hass, self.ip, self.token, show_timestamp=show_timestamp)
@@ -101,6 +106,8 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
 
     @property
     def address(self):
+        if self.tuya_entry:
+            return self.stream.address
         if self.source_camera:
             return self.stream.entity_id or self.entry.title
         return self.ip

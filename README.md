@@ -19,6 +19,7 @@ In HA, go to **Settings → Devices & services → Add integration → LegacyCam
 
 - **iPhone running LegacyCam**. Set an access token in **Settings → LegacyCam** on the iPhone. Enable the camera and grant camera permission in the companion app. Enter its name, IPv4 address or LAN hostname and token in HA. The tweak listens on port 8080.
 - **Existing Home Assistant camera**. Choose a working `camera.*` entity and optionally name the new LegacyCam device. For a local IP camera, first set up ONVIF or Generic Camera in HA. A switch, motion event or occasional alarm image alone cannot supply live video. The original entity and its settings stay intact. Each source can be added once.
+- **Tuya Local · Experimental LAN video**. Choose a camera already configured in [Tuya Local](https://github.com/make-all/tuya-local). A Tuya camera entity is optional. See the compatibility notes below.
 
 In the LegacyCam Card editor, select the **new** camera and the **Online**, **Motion Detection** and **Recording** entities from the same device. Leave **Flash** empty for an existing HA camera. Open **Settings → Devices & services → LegacyCam → Configure** to adjust the motion and recording options per device.
 
@@ -29,6 +30,14 @@ The **Online** binary sensor turns on when HA receives fresh frames. It turns of
 Use **Motion Detection** to enable frame analysis on Home Assistant. Configure the motion threshold and sampling interval per camera. iPhones with a supported torch also have a **Flash** switch and a setting for how long motion keeps the torch on.
 
 **Enable motion sensor timeout** defaults to off. Set **Motion sensor timeout (hours)** to a positive value and enable the timeout to turn off **Motion Detection** automatically. The timer starts when you turn on detection. Motion events do not reset it. A value of **0** means unlimited. Home Assistant restores the switch state and start time after a restart. Expiration also turns off a torch activated by motion and leaves recording running.
+
+## Experimental Tuya Local video
+
+1. Verify the camera controls in Tuya Local. LegacyCam links to that configuration entry and reads its current private IPv4 address, device ID, local key and protocol version on each connection. Keep Tuya Local installed. Use **Night vision** on its device or in the LegacyCam Card. The privacy switch, when present, must report off for video to run.
+2. Choose **Tuya Local** in LegacyCam. Enter your Smart Life email, password, calling code and region in the Home Assistant form. The unofficial [Tuya IPC P2P SDK](https://github.com/roquerodrigo/tuya-ipc-p2p-sdk) contacts Smart Life during setup. Home Assistant keeps the account UID and P2P video password in the config entry. The account password and cloud session are discarded. Treat HA configuration backups as sensitive.
+3. Check **Online** and the preview before enabling motion analysis or recording. Authorization alone does not establish video compatibility. LegacyCam uses [tuya-lan](https://github.com/luukvisser/tuya-lan) to negotiate a separate LAN media session with the camera. It never falls back to a cloud video relay. Some firmware needs Internet access after boot, refuses simultaneous connections or does not implement this video protocol. If offline, close the Smart Life viewer and check whether the HA host can receive UDP directly from the camera. Docker NAT may interfere.
+
+The package includes Linux amd64 and arm64 readers for H.264 cameras with Tuya protocol 3.3, 3.4 or 3.5. HEVC and audio are unsupported. For a source checkout, run `bash tuya-video/build.sh` with Go 1.26.2 or newer before packaging. The reader receives credentials over a private pipe. It opens no HTTP server and writes video only to Home Assistant.
 
 ## Recordings
 

@@ -8,7 +8,8 @@ from homeassistant import config_entries
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.selector import (
-    EntitySelector, EntitySelectorConfig, TextSelector, TextSelectorConfig, TextSelectorType,
+    EntitySelector, EntitySelectorConfig, SelectSelector, SelectSelectorConfig,
+    TextSelector, TextSelectorConfig, TextSelectorType,
 )
 
 from .const import (
@@ -28,6 +29,7 @@ from .const import (
     CONF_SHOW_TIMESTAMP,
     CONF_SNAPSHOT_INTERVAL,
     CONF_SOURCE_CAMERA,
+    CONF_TUYA_ENTRY,
     DEFAULT_MOTION_DURATION_HOURS,
     DEFAULT_MOTION_FLASH_HOLD_SECONDS,
     DEFAULT_MOTION_SAMPLE_INTERVAL,
@@ -41,6 +43,7 @@ from .const import (
     LEGACY_RECORDING_PATH,
 )
 from .recording import is_public_root, recording_root
+from .tuya_video import authorize, camera_entries, local_settings, reader_path
 from .util import configured_ip, configured_token, test_camera, validate_address, validate_token
 
 _PASSWORD = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
@@ -55,7 +58,57 @@ class LegacyCamConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return LegacyCamOptionsFlow()
 
     async def async_step_user(self, user_input=None):
-        return self.async_show_menu(step_id="user", menu_options=["iphone", "home_assistant"])
+        return self.async_show_menu(step_id="user", menu_options=["iphone", "home_assistant", "tuya_local"])
+
+    async def async_step_tuya_local(self, user_input=None):
+        entries = camera_entries(self.hass)
+        if not entries:
+            return self.async_abort(reason="no_tuya_camera")
+        try:
+            await self.hass.async_add_executor_job(reader_path)
+        except OSError:
+            return self.async_abort(reason="missing_tuya_reader")
+
+        errors = {}
+        values = user_input or {}
+        if user_input is not None:
+            source = entries.get(values[CONF_TUYA_ENTRY])
+            if source is None:
+                errors["base"] = "invalid_source"
+            else:
+                await self.async_set_unique_id(f"tuya_local:{source.entry_id}")
+                self._abort_if_unique_id_configured()
+                try:
+                    video = await authorize(self.hass, local_settings(source)["DeviceID"], values)
+                except Exception:
+                    # Third-party errors may include account or session details.
+                    errors["base"] = "tuya_auth"
+                else:
+                    name = values.get(CONF_NAME, "").strip() or f"LegacyCam {source.title}"
+                    return self.async_create_entry(
+                        title=name,
+                        data={CONF_NAME: name, CONF_TUYA_ENTRY: source.entry_id, "entity_key": uuid4().hex, **video},
+                    )
+
+        return self.async_show_form(
+            step_id="tuya_local",
+            data_schema=vol.Schema({
+                vol.Required(CONF_TUYA_ENTRY, default=values.get(CONF_TUYA_ENTRY, next(iter(entries)))): SelectSelector(
+                    SelectSelectorConfig(options=[
+                        {"value": key, "label": f"{entry.title} ({local_settings(entry)['Host']})"}
+                        for key, entry in entries.items()
+                    ])
+                ),
+                vol.Optional(CONF_NAME): str,
+                vol.Required("email"): str,
+                vol.Required("password"): _PASSWORD,
+                vol.Required("country_code", default=values.get("country_code", "39")): vol.Match(r"^\+?[0-9]{1,4}$"),
+                vol.Required("region", default=values.get("region", "eu")): SelectSelector(
+                    SelectSelectorConfig(options=["eu", "we", "us", "cn", "in"])
+                ),
+            }),
+            errors=errors,
+        )
 
     async def async_step_home_assistant(self, user_input=None):
         registry = er.async_get(self.hass)
@@ -130,7 +183,7 @@ class LegacyCamConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 class LegacyCamOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
         entry = self.config_entry
-        is_source = CONF_SOURCE_CAMERA in entry.data
+        is_source = CONF_SOURCE_CAMERA in entry.data or CONF_TUYA_ENTRY in entry.data
         values = {**entry.options, **(user_input or {})}
         current_ip = configured_ip(entry)
         current_token = configured_token(entry)
@@ -166,6 +219,8 @@ class LegacyCamOptionsFlow(config_entries.OptionsFlow):
             vol.Required(CONF_IP, default=values.get(CONF_IP, current_ip)): str,
             vol.Optional(CONF_ACCESS_TOKEN): _PASSWORD,
         }
+        if CONF_TUYA_ENTRY in entry.data:
+            connection = {}
         torch = {} if is_source else {
             vol.Required(
                 CONF_MOTION_FLASH_HOLD_SECONDS,
