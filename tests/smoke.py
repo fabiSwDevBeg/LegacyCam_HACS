@@ -3,6 +3,7 @@
 import asyncio
 from importlib.metadata import version
 from io import BytesIO
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -13,12 +14,13 @@ from PIL import Image
 
 from homeassistant import bootstrap, loader
 from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
+from homeassistant.components import camera as ha_camera
 from homeassistant.const import __version__
 from homeassistant.core import HomeAssistant
-from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.data_entry_flow import FlowResultType, InvalidData
 from homeassistant.helpers import entity_registry as er
 
-from simulate_camera import DEFAULT_TOKEN, SimulatedCamera, jpeg_frame
+from simulate_camera import DEFAULT_TOKEN, SimulatedCamera, jpeg_frame, part
 
 
 def assert_timestamp(frame):
@@ -37,6 +39,113 @@ async def wait_for(predicate):
             await asyncio.sleep(0.1)
 
 
+async def start_flow(hass, mode):
+    menu = await hass.config_entries.flow.async_init("legacycam", context={"source": "user"})
+    assert menu["type"] is FlowResultType.MENU
+    return await hass.config_entries.flow.async_configure(menu["flow_id"], {"next_step_id": mode})
+
+
+class SourceCamera(ha_camera.Camera):
+    _attr_name = "Kitchen"
+    _attr_unique_id = "kitchen-smoke"
+    _attr_should_poll = False
+    jpeg = jpeg_frame("red")
+    url = None
+
+    async def async_camera_image(self, width=None, height=None):
+        return self.jpeg
+
+    async def stream_source(self):
+        return self.url
+
+
+async def check_source(hass, auth, iphone):
+    source = SourceCamera()
+    await hass.data[ha_camera.DATA_COMPONENT].async_add_entities([source])
+    flows = hass.config_entries.flow
+    flow = await start_flow(hass, "home_assistant")
+    try:
+        await flows.async_configure(flow["flow_id"], {"source_camera": iphone})
+    except InvalidData:
+        pass
+    else:
+        raise AssertionError("LegacyCam accepted another LegacyCam as input")
+    result = await flows.async_configure(flow["flow_id"], {"source_camera": source.entity_id})
+    assert result["type"] is FlowResultType.CREATE_ENTRY, result
+    entry = result["result"]
+    flow = await start_flow(hass, "home_assistant")
+    duplicate = await flows.async_configure(flow["flow_id"], {"source_camera": source.entity_id})
+    assert duplicate["reason"] == "already_configured", duplicate
+    registry = er.async_get(hass)
+    key = entry.data["entity_key"]
+    camera = registry.async_get_entity_id("camera", "legacycam", f"legacycam_{key}")
+    motion = registry.async_get_entity_id("switch", "legacycam", f"legacycam_motion_detection_{key}")
+    detected = registry.async_get_entity_id("binary_sensor", "legacycam", f"legacycam_motion_{key}")
+    assert not registry.async_get_entity_id("switch", "legacycam", f"legacycam_flash_{key}")
+    assert registry.async_get(camera).device_id == registry.async_get(motion).device_id
+    options = await hass.config_entries.options.async_init(entry.entry_id)
+    updated = await hass.config_entries.options.async_configure(options["flow_id"], {
+        "snapshot_interval": 0.25, "motion_sample_interval": 0.2, "recording_retention_hours": 1,
+    })
+    assert updated["type"] is FlowResultType.CREATE_ENTRY, updated
+    assert not {"ip", "access_token", "motion_flash_hold_seconds"} & entry.options.keys()
+    coordinator = hass.data["legacycam"][entry.entry_id]["coordinator"]
+    await wait_for(lambda: coordinator.stream.connected)
+    async with aiohttp.ClientSession(base_url="http://127.0.0.1:8123", headers=auth) as client:
+        async with client.get("/api/legacycam/cameras") as response:
+            cam = next(c for c in (await response.json())["cameras"] if c["id"] == entry.entry_id)
+            assert cam["address"] == source.entity_id
+            assert hass.states.get(cam["connectivity"]).state == "on"
+        async with client.get(f"/api/camera_proxy/{camera}") as response:
+            assert await response.read() == source.jpeg
+        async with client.get(f"/api/camera_proxy_stream/{camera}") as preview:
+            assert await preview.content.readline() == b"--frame\r\n"
+            for switch in (motion, cam["recording"]):
+                await hass.services.async_call("switch", "turn_on", {"entity_id": switch}, blocking=True)
+            await asyncio.sleep(0.5)
+            source.jpeg = jpeg_frame("black")
+            await wait_for(lambda: hass.states.get(detected).state == "on")
+            await asyncio.sleep(1)
+            await hass.services.async_call("switch", "turn_off", {"entity_id": cam["recording"]}, blocking=True)
+            clip = next(coordinator.recording_path.glob("*.mp4"))
+            assert b"ftyp" in clip.read_bytes()[:32]
+            old = clip.with_name("legacycam_20000101_010101.mp4")
+            old.touch()
+            os.utime(old, (1, 1))
+            source._attr_available = False
+            source.async_write_ha_state()
+            await wait_for(lambda: not coordinator.stream.connected)
+            source._attr_available = True
+            source.async_write_ha_state()
+            await wait_for(lambda: coordinator.stream.connected)
+    # A stream-only source must work without the snapshot endpoint.
+    async def serve_video(reader, writer):
+        try:
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\n\r\n")
+            while True:
+                writer.write(part("image/jpeg", jpeg_frame("blue")))
+                await writer.drain()
+                await asyncio.sleep(0.1)
+        except ConnectionError:
+            pass
+        finally:
+            writer.close()
+
+    async with await asyncio.start_server(serve_video, "127.0.0.1", 0) as server:
+        source.url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/video"
+        source.jpeg = None
+        await hass.config_entries.async_reload(entry.entry_id)
+        coordinator = hass.data["legacycam"][entry.entry_id]["coordinator"]
+        await wait_for(lambda: not old.exists())
+        assert clip.exists()
+        await wait_for(lambda: coordinator.stream.connected)
+        with Image.open(BytesIO(await coordinator.stream.async_get_frame())) as image:
+            assert image.getpixel((0, 0))[2] > 230
+        assert await hass.config_entries.async_unload(entry.entry_id)
+    print("Verified HA source, card feed, motion, recording, retention and reconnect.")
+
+
 async def main():
     assert (__version__, version("home-assistant-frontend")) == ("2026.12.2", "20261125.5")
     camera = SimulatedCamera()
@@ -49,7 +158,7 @@ async def main():
         assert await bootstrap.async_from_config_dict({"frontend": {}, "recorder": {}}, hass)
         await hass.async_start()
         try:
-            flow = await hass.config_entries.flow.async_init("legacycam", context={"source": "user"})
+            flow = await start_flow(hass, "iphone")
             result = await hass.config_entries.flow.async_configure(
                 flow["flow_id"], {"name": "Smoke Camera", "ip": "127.0.0.1", "access_token": "wrong_token_000000"}
             )
@@ -235,6 +344,7 @@ async def main():
             assert camera.max_streams == 1
             assert camera.requests.count(b"/stream") == 4
             assert set(camera.requests) == {b"/stream", b"/ping"}
+            await check_source(hass, auth, camera_entity)
             print("Verified one socket, video fan-out, torch, motion, recording and timestamps in snapshots, live video and clips.")
         finally:
             await hass.async_stop(force=True)

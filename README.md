@@ -1,6 +1,6 @@
 # LegacyCam for Home Assistant
 
-Manage jailbroken iPhones running [LegacyCam](https://github.com/fabiSwDevBeg/LegacyCam) as cameras in Home Assistant. The integration uses one connection per camera for live video, health and the torch. Dashboards, snapshots, motion detection and recording use the feed Home Assistant already receives.
+Use [LegacyCam](https://github.com/fabiSwDevBeg/LegacyCam) on a jailbroken iPhone or add motion detection and recording to an existing Home Assistant camera. Each LegacyCam device shares one feed across dashboards, snapshots, motion detection and recording.
 
 The release targets **Home Assistant Core 2026.12.2** and **Frontend 20261125.5**.
 
@@ -15,13 +15,18 @@ For manual installation, extract the `legacycam.zip` release into `custom_compon
 
 ## Connect and configure cameras
 
-1. On the iPhone, set an access token in **Settings → LegacyCam**. Enable the camera and grant camera permission from the companion app when iOS prompts.
-2. In HA, go to **Settings → Devices & services → Add integration → LegacyCam**. Add one entry for each camera using its name, IPv4 address or LAN hostname and the same token. The tweak listens on port 8080.
-3. To change the address, token, motion options or recording policy, open **Settings → Devices & services → LegacyCam → Configure** for that camera. Enter a new token to replace the saved value.
+In HA, go to **Settings → Devices & services → Add integration → LegacyCam** and choose a source for each device.
+
+- **iPhone running LegacyCam**. Set an access token in **Settings → LegacyCam** on the iPhone. Enable the camera and grant camera permission in the companion app. Enter its name, IPv4 address or LAN hostname and token in HA. The tweak listens on port 8080.
+- **Existing Home Assistant camera**. Choose a working `camera.*` entity and optionally name the new LegacyCam device. For a local IP camera, first set up ONVIF or Generic Camera in HA. A switch, motion event or occasional alarm image alone cannot supply live video. The original entity and its settings stay intact. Each source can be added once.
+
+In the LegacyCam Card editor, select the **new** camera and the **Online**, **Motion Detection** and **Recording** entities from the same device. Leave **Flash** empty for an existing HA camera. Open **Settings → Devices & services → LegacyCam → Configure** to adjust the motion and recording options per device.
+
+For existing cameras LegacyCam tries the stream URL provided by HA (RTSP or HTTP, including TLS) using PyAV, at up to five frames per second. It falls back to HA images when needed. **Snapshot interval** defaults to one second while viewing, analyzing or recording and five seconds when idle. Cached images or a slow source limit the effective frame rate. A cloud camera may still need Internet access. Use a local source for offline operation. Recordings contain video only.
 
 The **Online** binary sensor turns on when HA receives fresh frames. It turns off if the feed disconnects, stalls or the iPhone camera is disabled. The **Online Events** and **Offline Events** sensors keep a persistent count of transitions per camera. Open the **Online** sensor's History in Home Assistant or select **Connectivity history** in the **LegacyCam** panel. Home Assistant Recorder controls the history retention. The first successful feed counts as an online event.
 
-Use the **Flash** switch to control a supported torch and the **Motion Detection** switch to enable frame analysis on Home Assistant. You can configure the motion threshold, sampling interval and how long motion keeps the torch on. The camera and its token stay on the LAN, so browsers and companion apps connect to HA as usual.
+Use **Motion Detection** to enable frame analysis on Home Assistant. Configure the motion threshold and sampling interval per camera. iPhones with a supported torch also have a **Flash** switch and a setting for how long motion keeps the torch on.
 
 **Enable motion sensor timeout** defaults to off. Set **Motion sensor timeout (hours)** to a positive value and enable the timeout to turn off **Motion Detection** automatically. The timer starts when you turn on detection. Motion events do not reset it. A value of **0** means unlimited. Home Assistant restores the switch state and start time after a restart. Expiration also turns off a torch activated by motion and leaves recording running.
 

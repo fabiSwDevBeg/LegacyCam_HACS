@@ -6,7 +6,10 @@ import voluptuous as vol
 
 from homeassistant import config_entries
 from homeassistant.core import callback
-from homeassistant.helpers.selector import TextSelector, TextSelectorConfig, TextSelectorType
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.selector import (
+    EntitySelector, EntitySelectorConfig, TextSelector, TextSelectorConfig, TextSelectorType,
+)
 
 from .const import (
     CONF_ACCESS_TOKEN,
@@ -23,6 +26,8 @@ from .const import (
     CONF_RECORDING_SEGMENT_SECONDS,
     CONF_RECORDING_TIMEOUT_ENABLED,
     CONF_SHOW_TIMESTAMP,
+    CONF_SNAPSHOT_INTERVAL,
+    CONF_SOURCE_CAMERA,
     DEFAULT_MOTION_DURATION_HOURS,
     DEFAULT_MOTION_FLASH_HOLD_SECONDS,
     DEFAULT_MOTION_SAMPLE_INTERVAL,
@@ -31,6 +36,7 @@ from .const import (
     DEFAULT_RECORDING_PATH,
     DEFAULT_RECORDING_RETENTION_HOURS,
     DEFAULT_RECORDING_SEGMENT_SECONDS,
+    DEFAULT_SNAPSHOT_INTERVAL,
     DOMAIN,
     LEGACY_RECORDING_PATH,
 )
@@ -49,6 +55,44 @@ class LegacyCamConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return LegacyCamOptionsFlow()
 
     async def async_step_user(self, user_input=None):
+        return self.async_show_menu(step_id="user", menu_options=["iphone", "home_assistant"])
+
+    async def async_step_home_assistant(self, user_input=None):
+        registry = er.async_get(self.hass)
+        errors = {}
+        if user_input is not None:
+            source = user_input[CONF_SOURCE_CAMERA]
+            item = registry.async_get(source)
+            state = self.hass.states.get(source)
+            if not source.startswith("camera.") or not state or (item and item.platform == DOMAIN):
+                errors[CONF_SOURCE_CAMERA] = "invalid_source"
+            else:
+                # Registry IDs survive entity renames. YAML-only cameras may have no registry entry.
+                reference = item.id if item else source
+                await self.async_set_unique_id(f"source:{reference}")
+                self._abort_if_unique_id_configured()
+                name = user_input.get(CONF_NAME, "").strip() or f"LegacyCam {state.name}"
+                return self.async_create_entry(
+                    title=name,
+                    data={CONF_NAME: name, CONF_SOURCE_CAMERA: reference, "entity_key": uuid4().hex},
+                )
+
+        excluded = [
+            item.entity_id for item in registry.entities.values()
+            if item.platform == DOMAIN and item.domain == "camera"
+        ]
+        return self.async_show_form(
+            step_id="home_assistant",
+            data_schema=vol.Schema({
+                vol.Required(CONF_SOURCE_CAMERA): EntitySelector(
+                    EntitySelectorConfig(domain="camera", exclude_entities=excluded)
+                ),
+                vol.Optional(CONF_NAME): str,
+            }),
+            errors=errors,
+        )
+
+    async def async_step_iphone(self, user_input=None):
         errors = {}
         values = user_input or {}
         if user_input is not None:
@@ -73,7 +117,7 @@ class LegacyCamConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     )
 
         return self.async_show_form(
-            step_id="user",
+            step_id="iphone",
             data_schema=vol.Schema({
                 vol.Required(CONF_NAME, default=values.get(CONF_NAME, DEFAULT_NAME)): str,
                 vol.Required(CONF_IP, default=values.get(CONF_IP, "")): str,
@@ -86,6 +130,7 @@ class LegacyCamConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 class LegacyCamOptionsFlow(config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
         entry = self.config_entry
+        is_source = CONF_SOURCE_CAMERA in entry.data
         values = {**entry.options, **(user_input or {})}
         current_ip = configured_ip(entry)
         current_token = configured_token(entry)
@@ -93,14 +138,16 @@ class LegacyCamOptionsFlow(config_entries.OptionsFlow):
 
         if user_input is not None:
             try:
-                ip = validate_address(user_input[CONF_IP])
-                token = validate_token(user_input.get(CONF_ACCESS_TOKEN) or current_token)
+                ip = "" if is_source else validate_address(user_input[CONF_IP])
+                token = "" if is_source else validate_token(user_input.get(CONF_ACCESS_TOKEN) or current_token)
             except vol.Invalid as err:
                 errors["base"] = "invalid_token" if "token" in str(err) else "invalid_address"
             else:
                 errors = await self._validate_options(user_input, ip, token, current_ip)
                 if not errors:
-                    options = {**entry.options, **user_input, CONF_IP: ip, CONF_ACCESS_TOKEN: token}
+                    options = {**entry.options, **user_input}
+                    if not is_source:
+                        options.update({CONF_IP: ip, CONF_ACCESS_TOKEN: token})
                     # Keep pointing to the existing shared archive after switching to private storage.
                     options.setdefault("legacy_recording_path", entry.options.get(CONF_RECORDING_PATH, LEGACY_RECORDING_PATH))
                     if ip != current_ip:
@@ -110,11 +157,25 @@ class LegacyCamOptionsFlow(config_entries.OptionsFlow):
         path = values.get(CONF_RECORDING_PATH, DEFAULT_RECORDING_PATH)
         if path == LEGACY_RECORDING_PATH or path.startswith("www/"):
             path = DEFAULT_RECORDING_PATH
+        connection = {
+            vol.Required(
+                CONF_SNAPSHOT_INTERVAL,
+                default=values.get(CONF_SNAPSHOT_INTERVAL, DEFAULT_SNAPSHOT_INTERVAL),
+            ): vol.All(vol.Coerce(float), vol.Range(min=0.2, max=5)),
+        } if is_source else {
+            vol.Required(CONF_IP, default=values.get(CONF_IP, current_ip)): str,
+            vol.Optional(CONF_ACCESS_TOKEN): _PASSWORD,
+        }
+        torch = {} if is_source else {
+            vol.Required(
+                CONF_MOTION_FLASH_HOLD_SECONDS,
+                default=values.get(CONF_MOTION_FLASH_HOLD_SECONDS, DEFAULT_MOTION_FLASH_HOLD_SECONDS),
+            ): vol.All(vol.Coerce(int), vol.Range(min=1, max=120)),
+        }
         return self.async_show_form(
             step_id="init",
             data_schema=vol.Schema({
-                vol.Required(CONF_IP, default=values.get(CONF_IP, current_ip)): str,
-                vol.Optional(CONF_ACCESS_TOKEN): _PASSWORD,
+                **connection,
                 vol.Required(CONF_SHOW_TIMESTAMP, default=values.get(CONF_SHOW_TIMESTAMP, False)): bool,
                 vol.Required(
                     CONF_RECORDING_SEGMENT_SECONDS,
@@ -149,16 +210,13 @@ class LegacyCamOptionsFlow(config_entries.OptionsFlow):
                     CONF_MOTION_SAMPLE_INTERVAL,
                     default=values.get(CONF_MOTION_SAMPLE_INTERVAL, DEFAULT_MOTION_SAMPLE_INTERVAL),
                 ): vol.All(vol.Coerce(float), vol.Range(min=0.2, max=10)),
-                vol.Required(
-                    CONF_MOTION_FLASH_HOLD_SECONDS,
-                    default=values.get(CONF_MOTION_FLASH_HOLD_SECONDS, DEFAULT_MOTION_FLASH_HOLD_SECONDS),
-                ): vol.All(vol.Coerce(int), vol.Range(min=1, max=120)),
+                **torch,
             }),
             errors=errors,
         )
 
     async def _validate_options(self, values, ip, token, current_ip):
-        duplicate = any(
+        duplicate = ip and any(
             entry.entry_id != self.config_entry.entry_id
             and configured_ip(entry).lower().rstrip(".") == ip
             for entry in self.hass.config_entries.async_entries(DOMAIN)

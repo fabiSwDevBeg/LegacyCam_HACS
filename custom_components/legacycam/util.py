@@ -10,6 +10,7 @@ import voluptuous as vol
 from .const import (
     CONF_ACCESS_TOKEN,
     CONF_IP,
+    CONF_SOURCE_CAMERA,
     DEFAULT_PORT,
     DEFAULT_TIMEOUT,
     DOMAIN,
@@ -36,7 +37,11 @@ def validate_token(value):
 
 
 def configured_ip(entry):
-    return entry.options.get(CONF_IP, entry.data[CONF_IP])
+    return entry.options.get(CONF_IP, entry.data.get(CONF_IP, ""))
+
+
+def entity_key(entry):
+    return entry.data.get("entity_key") or entry.data[CONF_IP]
 
 
 def configured_token(entry):
@@ -86,10 +91,10 @@ async def test_camera(ip, token):
     return "cannot_connect"
 
 
-def device_info(ip, name):
+def device_info(entry, name):
     return {
-        "identifiers": {(DOMAIN, ip)},
+        "identifiers": {(DOMAIN, entity_key(entry))},
         "manufacturer": MANUFACTURER,
-        "model": MODEL,
+        "model": "Home Assistant Camera" if CONF_SOURCE_CAMERA in entry.data else MODEL,
         "name": name,
     }

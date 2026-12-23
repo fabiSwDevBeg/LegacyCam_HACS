@@ -14,6 +14,7 @@ from homeassistant.helpers import entity_registry as er
 
 from .const import DOMAIN
 from .recording import CLIP_NAME, clip_path, list_clips
+from .util import entity_key
 
 _API = "/api/legacycam"
 _PAGE_SIZE = 50
@@ -73,11 +74,11 @@ class CamerasView(LegacyCamView):
         archives = {}
         for entry_id, item in self.hass.data[DOMAIN].items():
             camera = item["coordinator"]
-            key = camera.entry.data.get("entity_key", camera.entry.data["ip"])
+            key = entity_key(camera.entry)
             cameras.append({
                 "id": entry_id,
                 "name": camera.entry.title,
-                "address": camera.ip,
+                "address": camera.address,
                 "connectivity": registry.async_get_entity_id("binary_sensor", DOMAIN, f"legacycam_online_{key}"),
                 "recording": registry.async_get_entity_id("switch", DOMAIN, f"legacycam_recording_{key}"),
             })

@@ -10,19 +10,21 @@ from .const import (
     DEFAULT_NAME,
     DOMAIN,
 )
-from .util import device_info
+from .util import device_info, entity_key
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback):
-    ip = entry.data.get("entity_key", entry.data["ip"])
+    ip = entity_key(entry)
     name = entry.data.get(CONF_NAME, DEFAULT_NAME)
     coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
 
-    async_add_entities([
-        LegacyCamFlashSwitch(coordinator, ip, name),
+    entities = [
         LegacyCamMotionDetectionSwitch(coordinator, ip, name),
         LegacyCamRecordingSwitch(coordinator, ip, name),
-    ])
+    ]
+    if not coordinator.source_camera:
+        entities.append(LegacyCamFlashSwitch(coordinator, ip, name))
+    async_add_entities(entities)
 
 
 class LegacyCamFlashSwitch(CoordinatorEntity, SwitchEntity):
@@ -42,7 +44,7 @@ class LegacyCamFlashSwitch(CoordinatorEntity, SwitchEntity):
     
     @property
     def device_info(self):
-        return device_info(self._ip, self._device_name)
+        return device_info(self.coordinator.entry, self._device_name)
 
     @property
     def available(self):
@@ -68,7 +70,7 @@ class LegacyCamRuntimeSwitch(CoordinatorEntity, SwitchEntity):
 
     @property
     def device_info(self):
-        return device_info(self._ip, self._device_name)
+        return device_info(self.coordinator.entry, self._device_name)
 
     @property
     def available(self):

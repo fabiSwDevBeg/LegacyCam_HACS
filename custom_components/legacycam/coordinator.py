@@ -25,6 +25,7 @@ from .const import (
     CONF_RECORDING_SEGMENT_SECONDS,
     CONF_RECORDING_TIMEOUT_ENABLED,
     CONF_SHOW_TIMESTAMP,
+    CONF_SOURCE_CAMERA,
     DEFAULT_MOTION_DURATION_HOURS,
     DEFAULT_MOTION_FLASH_HOLD_SECONDS,
     DEFAULT_MOTION_SAMPLE_INTERVAL,
@@ -37,6 +38,7 @@ from .const import (
     LEGACY_RECORDING_PATH,
     UPDATE_INTERVAL_SECONDS,
 )
+from .entity_stream import CameraEntityStreamHub
 from .recording import is_public_root, prune_clips, record_stream, recording_root
 from .stream import LegacyCamStreamHub
 from .util import configured_ip, configured_token
@@ -50,9 +52,12 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
         self.ip = configured_ip(entry)
         self.token = configured_token(entry)
         self.entry = entry
-        self.stream = LegacyCamStreamHub(
-            hass, self.ip, self.token, show_timestamp=entry.options.get(CONF_SHOW_TIMESTAMP, False)
-        )
+        self.source_camera = entry.data.get(CONF_SOURCE_CAMERA)
+        show_timestamp = entry.options.get(CONF_SHOW_TIMESTAMP, False)
+        if self.source_camera:
+            self.stream = CameraEntityStreamHub(hass, entry, show_timestamp=show_timestamp)
+        else:
+            self.stream = LegacyCamStreamHub(hass, self.ip, self.token, show_timestamp=show_timestamp)
         self.stream.set_state_callback(self._publish_runtime_state)
 
         key = f"{DOMAIN}.{entry.entry_id}"
@@ -88,11 +93,17 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
         super().__init__(
             hass,
             logger=_LOGGER,
-            name=f"LegacyCam {self.ip}",
+            name=f"LegacyCam {self.address}",
             config_entry=entry,
             update_interval=timedelta(seconds=UPDATE_INTERVAL_SECONDS),
             always_update=False,
         )
+
+    @property
+    def address(self):
+        if self.source_camera:
+            return self.stream.entity_id or self.entry.title
+        return self.ip
 
     async def _async_setup(self):
         if saved := await self._connectivity_store.async_load():
@@ -170,7 +181,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
         self.recording_path, self.legacy_recording_path = await self.hass.async_add_executor_job(resolve_paths)
 
     def _background_task(self, coroutine, operation):
-        return self.hass.async_create_background_task(coroutine, f"LegacyCam {operation} {self.ip}")
+        return self.hass.async_create_background_task(coroutine, f"LegacyCam {operation} {self.address}")
 
     async def async_restore_recording(self, was_enabled):
         if not self._recording_saved:
@@ -239,7 +250,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
                 except Exception as err:
                     error = str(err) or type(err).__name__
                     if error != self.recording_error:
-                        _LOGGER.warning("LegacyCam recording %s: %s", self.ip, error)
+                        _LOGGER.warning("LegacyCam recording %s: %s", self.address, error)
                     self.recording_error = error
                     self._publish_runtime_state()
                     await asyncio.sleep(10)
@@ -257,7 +268,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
                     prune_clips, self.recording_path, self.recording_retention_hours
                 )
             except OSError as err:
-                _LOGGER.warning("LegacyCam recording retention %s: %s", self.ip, err)
+                _LOGGER.warning("LegacyCam recording retention %s: %s", self.address, err)
             await asyncio.sleep(300)
 
     async def _async_update_data(self):

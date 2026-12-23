@@ -2,11 +2,11 @@ from homeassistant.components.binary_sensor import BinarySensorDeviceClass, Bina
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import CONF_NAME, DEFAULT_NAME, DOMAIN
-from .util import device_info
+from .util import device_info, entity_key
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    ip = entry.data.get("entity_key", entry.data["ip"])
+    ip = entity_key(entry)
     name = entry.data.get(CONF_NAME, DEFAULT_NAME)
     coordinator = hass.data[DOMAIN][entry.entry_id]["coordinator"]
 
@@ -34,7 +34,7 @@ class LegacyCamOnlineBinarySensor(CoordinatorEntity, BinarySensorEntity):
 
     @property
     def device_info(self):
-        return device_info(self._ip, self._device_name)
+        return device_info(self.coordinator.entry, self._device_name)
 
     @property
     def is_on(self):
@@ -58,7 +58,7 @@ class LegacyCamMotionBinarySensor(CoordinatorEntity, BinarySensorEntity):
 
     @property
     def device_info(self):
-        return device_info(self._ip, self._device_name)
+        return device_info(self.coordinator.entry, self._device_name)
 
     @property
     def available(self):

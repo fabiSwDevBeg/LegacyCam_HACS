@@ -2,12 +2,27 @@
   "config": {
     "step": {
       "user": {
+        "title": "Scegli la sorgente video",
+        "menu_options": {
+          "iphone": "iPhone con LegacyCam",
+          "home_assistant": "Telecamera già presente in Home Assistant"
+        }
+      },
+      "iphone": {
         "title": "Collega una telecamera LegacyCam",
         "description": "Inserisci l’indirizzo IPv4 o il nome di rete della telecamera e il token da Impostazioni → LegacyCam sull’iPhone. Crea una voce di Home Assistant per ogni telecamera.",
         "data": {
           "name": "Nome telecamera",
           "ip": "Indirizzo telecamera",
           "access_token": "Token di accesso telecamera"
+        }
+      },
+      "home_assistant": {
+        "title": "Crea una telecamera LegacyCam",
+        "description": "Scegli una telecamera che fornisce video o immagini aggiornate. LegacyCam aggiunge rilevamento del movimento e registrazione senza modificare la sorgente.",
+        "data": {
+          "source_camera": "Telecamera sorgente",
+          "name": "Nome della nuova telecamera"
         }
       }
     },
@@ -16,7 +31,8 @@
       "invalid_auth": "La telecamera ha rifiutato il token. Controlla Impostazioni → LegacyCam sull’iPhone.",
       "invalid_address": "Inserisci un indirizzo IPv4 o un nome sulla LAN senza porta.",
       "invalid_token": "Usa 16–128 lettere, cifre o i caratteri . _ ~ -.",
-      "already_configured": "Questa telecamera è già configurata."
+      "already_configured": "Questa telecamera è già configurata.",
+      "invalid_source": "Scegli una telecamera esistente di un’altra integrazione."
     },
     "abort": {
       "already_configured": "Questa telecamera è già configurata."
@@ -40,7 +56,8 @@
           "motion_duration_hours": "Timeout del sensore di movimento (ore)",
           "motion_threshold": "Soglia di movimento (%)",
           "motion_sample_interval": "Intervallo analisi movimento (secondi)",
-          "motion_flash_hold_seconds": "Durata torcia dopo il movimento (secondi)"
+          "motion_flash_hold_seconds": "Durata torcia dopo il movimento (secondi)",
+          "snapshot_interval": "Intervallo tra immagini (secondi)"
         },
         "data_description": {
           "ip": "Indirizzo IPv4 o nome sulla LAN. La porta della telecamera è 8080.",
@@ -55,7 +72,8 @@
           "motion_duration_hours": "Il tempo parte dall’attivazione del rilevamento e prosegue anche dopo un riavvio. Con 0 o con il timeout disabilitato non c’è limite di tempo.",
           "motion_threshold": "Differenza minima fra i frame per rilevare movimento.",
           "motion_sample_interval": "L’analisi gira sul server Home Assistant.",
-          "motion_flash_hold_seconds": "Vale quando la torcia è azionata dal rilevamento movimento."
+          "motion_flash_hold_seconds": "Vale quando la torcia è azionata dal rilevamento movimento.",
+          "snapshot_interval": "Quando il video diretto non è disponibile, richiede un’immagine ogni 0,2–5 secondi durante la visione, l’analisi o la registrazione."
         }
       }
     },

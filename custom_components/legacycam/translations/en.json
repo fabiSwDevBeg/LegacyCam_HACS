@@ -2,12 +2,27 @@
   "config": {
     "step": {
       "user": {
+        "title": "Choose a video source",
+        "menu_options": {
+          "iphone": "iPhone running LegacyCam",
+          "home_assistant": "Existing Home Assistant camera"
+        }
+      },
+      "iphone": {
         "title": "Connect a LegacyCam camera",
         "description": "Enter the camera's IPv4 address or LAN hostname and the access token from Settings → LegacyCam on the iPhone. Use one Home Assistant entry per camera.",
         "data": {
           "name": "Camera name",
           "ip": "Camera address",
           "access_token": "Camera access token"
+        }
+      },
+      "home_assistant": {
+        "title": "Create a LegacyCam camera",
+        "description": "Choose a camera with a video stream or regularly updated images. LegacyCam adds motion detection and recording while leaving the source unchanged.",
+        "data": {
+          "source_camera": "Source camera",
+          "name": "New camera name"
         }
       }
     },
@@ -16,7 +31,8 @@
       "invalid_auth": "The camera rejected the access token. Check Settings → LegacyCam on the iPhone.",
       "invalid_address": "Enter an IPv4 address or LAN hostname without a port.",
       "invalid_token": "Use 16–128 letters, digits, or the characters . _ ~ -.",
-      "already_configured": "This camera is already configured."
+      "already_configured": "This camera is already configured.",
+      "invalid_source": "Select an existing camera from another integration."
     },
     "abort": {
       "already_configured": "This camera is already configured."
@@ -40,7 +56,8 @@
           "motion_duration_hours": "Motion sensor timeout (hours)",
           "motion_threshold": "Motion threshold (%)",
           "motion_sample_interval": "Motion sampling interval (seconds)",
-          "motion_flash_hold_seconds": "Keep torch on after motion (seconds)"
+          "motion_flash_hold_seconds": "Keep torch on after motion (seconds)",
+          "snapshot_interval": "Snapshot interval (seconds)"
         },
         "data_description": {
           "ip": "IPv4 address or LAN hostname. The camera listens on port 8080.",
@@ -55,7 +72,8 @@
           "motion_duration_hours": "Time starts when you turn on motion detection and continues across restarts. Set to 0 or disable the timeout for unlimited use.",
           "motion_threshold": "Minimum frame difference needed to detect motion.",
           "motion_sample_interval": "Analysis runs on the Home Assistant server.",
-          "motion_flash_hold_seconds": "Used only when motion detection controls the torch."
+          "motion_flash_hold_seconds": "Used only when motion detection controls the torch.",
+          "snapshot_interval": "When direct video is unavailable, request an image every 0.2–5 seconds during viewing, analysis or recording."
         }
       }
     },
