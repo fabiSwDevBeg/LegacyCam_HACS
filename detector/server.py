@@ -2,6 +2,8 @@
 
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
+import os
+from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import cv2
@@ -12,10 +14,58 @@ cv2.setNumThreads(1)
 FACE = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
 if FACE.empty():
     raise RuntimeError("Could not load OpenCV frontal face cascade")
-PEOPLE = cv2.HOGDescriptor()
-PEOPLE.setSVMDetector(cv2.HOGDescriptor_getDefaultPeopleDetector())
+PERSON_CONFIDENCE = float(os.environ.get("LEGACYCAM_PERSON_CONFIDENCE", "0.45"))
+if not 0 < PERSON_CONFIDENCE < 1:
+    raise ValueError("LEGACYCAM_PERSON_CONFIDENCE must be between 0 and 1")
+
+YOLOX_SIZE = 640
+PEOPLE = cv2.dnn.readNetFromONNX(str(Path(__file__).with_name("yolox.onnx")))
+# The OpenCV Zoo export returns an undecoded 80-class COCO head.
+grids, strides = [], []
+for stride in (8, 16, 32):
+    axis = np.arange(YOLOX_SIZE // stride)
+    x, y = np.meshgrid(axis, axis)
+    grids.append(np.stack((x, y), axis=-1).reshape(-1, 2))
+    strides.append(np.full(x.size, stride))
+YOLOX_GRID = np.concatenate(grids).astype(np.float32)
+YOLOX_STRIDES = np.concatenate(strides).astype(np.float32)[:, None]
 
 ROTATIONS = {"90": cv2.ROTATE_90_CLOCKWISE, "180": cv2.ROTATE_180, "270": cv2.ROTATE_90_COUNTERCLOCKWISE}
+
+
+def detect_people(frame):
+    """Run YOLOX and return normalized boxes for the COCO person class."""
+    height, width = frame.shape[:2]
+    scale = YOLOX_SIZE / max(height, width)
+    resized_width = max(1, int(width * scale))
+    resized_height = max(1, int(height * scale))
+    padded = np.full((YOLOX_SIZE, YOLOX_SIZE, 3), 114, dtype=np.uint8)
+    padded[:resized_height, :resized_width] = cv2.resize(frame, (resized_width, resized_height))
+    PEOPLE.setInput(cv2.dnn.blobFromImage(padded, swapRB=True))
+    prediction = PEOPLE.forward()[0]
+    scores = prediction[:, 4] * prediction[:, 5]  # class 0 is person
+    selected = (scores >= PERSON_CONFIDENCE) & (prediction[:, 5:].argmax(axis=1) == 0)
+    if not selected.any():
+        return []
+    boxes = prediction[selected, :4].copy()
+    strides = YOLOX_STRIDES[selected]
+    boxes[:, :2] = (boxes[:, :2] + YOLOX_GRID[selected]) * strides
+    boxes[:, 2:] = np.exp(boxes[:, 2:]) * strides
+    boxes[:, :2] -= boxes[:, 2:] / 2
+    keep = cv2.dnn.NMSBoxes(boxes.tolist(), scores[selected].tolist(), PERSON_CONFIDENCE, 0.45)
+    return normalize_boxes((boxes[i] for i in keep), resized_width, resized_height)
+
+
+def normalize_boxes(boxes, width, height):
+    normalized = []
+    for x, y, w, h in boxes:
+        x1 = max(0, float(x) / width)
+        y1 = max(0, float(y) / height)
+        x2 = min(1, float(x + w) / width)
+        y2 = min(1, float(y + h) / height)
+        if x1 < x2 and y1 < y2:
+            normalized.append([x1, y1, x2, y2])
+    return normalized
 
 
 def detect(jpeg, kinds, rotation):
@@ -32,19 +82,11 @@ def detect(jpeg, kinds, rotation):
     detections = {}
     if "faces" in kinds:
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        detections["faces"] = FACE.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(24, 24))
+        faces = FACE.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(24, 24))
+        detections["faces"] = normalize_boxes(faces, width, height)
     if "people" in kinds:
-        detections["people"] = []
-        if width >= 64 and height >= 128:
-            detections["people"], _ = PEOPLE.detectMultiScale(frame, winStride=(8, 8), padding=(8, 8), scale=1.05)
-    return {
-        kind: [
-            [max(0, int(x)) / width, max(0, int(y)) / height,
-             min(width, int(x + w)) / width, min(height, int(y + h)) / height]
-            for x, y, w, h in boxes
-        ]
-        for kind, boxes in detections.items()
-    }
+        detections["people"] = detect_people(frame)
+    return detections
 
 
 class Handler(BaseHTTPRequestHandler):

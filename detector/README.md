@@ -1,6 +1,22 @@
 # Rilevamento di volti e persone
 
-Il servizio locale riceve da LegacyCam un fotogramma JPEG al secondo per telecamera abilitata. Usa la cascata frontale Haar di OpenCV per i volti e il suo modello HOG/SVM per le persone. Restituisce le coordinate dei riquadri. Il rilevamento è generico e non identifica le persone. La precisione dipende anche dalla risoluzione e dalla posizione del soggetto.
+Il servizio locale riceve da LegacyCam un fotogramma JPEG al secondo per telecamera abilitata. Usa la cascata frontale Haar di OpenCV per i volti e **YOLOX-S**, addestrato su COCO, per le persone. Restituisce le coordinate dei riquadri senza identificare le persone. La precisione dipende anche dalla risoluzione e dalla posizione del soggetto. [Modello YOLOX-S di OpenCV Zoo](https://huggingface.co/opencv/object_detection_yolox)
+
+La build scarica i pesi ufficiali e ne verifica il checksum. L’inferenza usa la CPU del server e funziona in locale.
+
+## Aggiornamento di un servizio esistente
+
+Sostituisci i file del rilevatore nella directory usata come contesto di build da Compose. Dalla directory del progetto, ricostruisci e riavvia soltanto il servizio.
+
+```bash
+docker compose up -d --build --no-deps legacycam-detector
+```
+
+L'endpoint rimane `http://legacycam-detector:8091/detect` e la risposta contiene i riquadri per `faces` e `people`.
+
+### Sensibilità delle persone
+
+La soglia iniziale è `0.45`. Se serve tararla, imposta `LEGACYCAM_PERSON_CONFIDENCE` nell'ambiente del servizio Compose. Un valore più alto filtra rilevamenti meno sicuri. Un valore più basso può recuperare persone parzialmente visibili e aumentare i falsi positivi. Cambia la soglia dopo aver verificato una scena vuota e una persona seduta nella stessa inquadratura.
 
 ## Home Assistant Container
 
