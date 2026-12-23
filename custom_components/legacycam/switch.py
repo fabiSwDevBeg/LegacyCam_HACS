@@ -130,6 +130,7 @@ class LegacyCamRecordingSwitch(RestoreEntity, LegacyCamRuntimeSwitch):
         return {
             "path": (self.coordinator.data or {}).get("recording_path"),
             "error": (self.coordinator.data or {}).get("recording_error"),
+            "max_resolution": (self.coordinator.data or {}).get("recording_max_resolution"),
             "timeout_enabled": (self.coordinator.data or {}).get("recording_timeout_enabled"),
             "duration_hours": (self.coordinator.data or {}).get("recording_duration_hours"),
             "elapsed_seconds": (self.coordinator.data or {}).get("recording_elapsed_seconds"),

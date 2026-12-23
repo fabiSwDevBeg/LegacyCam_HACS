@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import aiohttp
+import av
 from PIL import Image
 
 from homeassistant import bootstrap, loader
@@ -39,6 +40,12 @@ async def wait_for(predicate):
     async with asyncio.timeout(12):
         while not predicate():
             await asyncio.sleep(0.1)
+
+
+def clip_size(path):
+    with av.open(str(path)) as clip:
+        frame = next(clip.decode(video=0))
+        return frame.width, frame.height
 
 
 async def start_flow(hass, mode):
@@ -178,6 +185,8 @@ async def check_source(hass, auth, iphone):
     })
     assert updated["type"] is FlowResultType.CREATE_ENTRY, updated
     assert not {"ip", "access_token", "motion_flash_hold_seconds"} & entry.options.keys()
+    assert entry.options["recording_quality_enabled"] is False
+    assert entry.options["recording_max_resolution"] == "720p"
     coordinator = hass.data["legacycam"][entry.entry_id]["coordinator"]
     await wait_for(lambda: coordinator.stream.connected)
     async with aiohttp.ClientSession(base_url="http://127.0.0.1:8123", headers=auth) as client:
@@ -194,9 +203,30 @@ async def check_source(hass, auth, iphone):
             await asyncio.sleep(0.5)
             source.jpeg = jpeg_frame("black")
             await wait_for(lambda: hass.states.get(detected).state == "on")
+            started = coordinator._recording_started_at
+            recording_task = coordinator._recording_task
+            options = await hass.config_entries.options.async_init(entry.entry_id)
+            await hass.config_entries.options.async_configure(
+                options["flow_id"], {"recording_max_resolution": "144p"}
+            )
+            await hass.async_block_till_done()
+            assert coordinator._recording_task is recording_task
+            assert coordinator.recording_max_resolution is None
+            options = await hass.config_entries.options.async_init(entry.entry_id)
+            await hass.config_entries.options.async_configure(
+                options["flow_id"], {"recording_quality_enabled": True}
+            )
+            await wait_for(lambda: hass.states.get(cam["recording"]).attributes.get("max_resolution") == "144p")
+            assert coordinator._recording_started_at == started
+            assert coordinator._recording_task is not recording_task
+            original, = coordinator.recording_path.glob("*.mp4")
+            assert await hass.async_add_executor_job(clip_size, original) == (352, 288)
+            async with client.get(f"/api/camera_proxy/{camera}") as response:
+                assert await response.read() == source.jpeg
             await asyncio.sleep(1)
             await hass.services.async_call("switch", "turn_off", {"entity_id": cam["recording"]}, blocking=True)
-            clip = next(coordinator.recording_path.glob("*.mp4"))
+            clip, = set(coordinator.recording_path.glob("*.mp4")) - {original}
+            assert await hass.async_add_executor_job(clip_size, clip) == (176, 144)
             assert b"ftyp" in clip.read_bytes()[:32]
             old = clip.with_name("legacycam_20000101_010101.mp4")
             old.touch()
@@ -227,6 +257,7 @@ async def check_source(hass, auth, iphone):
         await hass.config_entries.async_reload(entry.entry_id)
         coordinator = hass.data["legacycam"][entry.entry_id]["coordinator"]
         await wait_for(lambda: not old.exists())
+        assert coordinator.recording_max_resolution == "144p"
         assert clip.exists()
         await wait_for(lambda: coordinator.stream.connected)
         with Image.open(BytesIO(await coordinator.stream.async_get_frame())) as image:

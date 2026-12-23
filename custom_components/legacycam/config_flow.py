@@ -9,7 +9,7 @@ from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.selector import (
     EntitySelector, EntitySelectorConfig, SelectSelector, SelectSelectorConfig,
-    TextSelector, TextSelectorConfig, TextSelectorType,
+    SelectSelectorMode, TextSelector, TextSelectorConfig, TextSelectorType,
 )
 
 from .const import (
@@ -22,7 +22,9 @@ from .const import (
     CONF_MOTION_TIMEOUT_ENABLED,
     CONF_NAME,
     CONF_RECORDING_DURATION_HOURS,
+    CONF_RECORDING_MAX_RESOLUTION,
     CONF_RECORDING_PATH,
+    CONF_RECORDING_QUALITY_ENABLED,
     CONF_RECORDING_RETENTION_HOURS,
     CONF_RECORDING_SEGMENT_SECONDS,
     CONF_RECORDING_TIMEOUT_ENABLED,
@@ -35,12 +37,14 @@ from .const import (
     DEFAULT_MOTION_SAMPLE_INTERVAL,
     DEFAULT_MOTION_THRESHOLD,
     DEFAULT_NAME,
+    DEFAULT_RECORDING_MAX_RESOLUTION,
     DEFAULT_RECORDING_PATH,
     DEFAULT_RECORDING_RETENTION_HOURS,
     DEFAULT_RECORDING_SEGMENT_SECONDS,
     DEFAULT_SNAPSHOT_INTERVAL,
     DOMAIN,
     LEGACY_RECORDING_PATH,
+    RECORDING_RESOLUTIONS,
 )
 from .recording import is_public_root, recording_root
 from .tuya_setup import TuyaSetup
@@ -282,6 +286,16 @@ class LegacyCamOptionsFlow(config_entries.OptionsFlow):
                     CONF_RECORDING_SEGMENT_SECONDS,
                     default=values.get(CONF_RECORDING_SEGMENT_SECONDS, DEFAULT_RECORDING_SEGMENT_SECONDS),
                 ): vol.All(vol.Coerce(int), vol.Range(min=5, max=300)),
+                vol.Required(
+                    CONF_RECORDING_QUALITY_ENABLED,
+                    default=values.get(CONF_RECORDING_QUALITY_ENABLED, False),
+                ): bool,
+                vol.Required(
+                    CONF_RECORDING_MAX_RESOLUTION,
+                    default=values.get(CONF_RECORDING_MAX_RESOLUTION, DEFAULT_RECORDING_MAX_RESOLUTION),
+                ): SelectSelector(SelectSelectorConfig(
+                    options=RECORDING_RESOLUTIONS, mode=SelectSelectorMode.DROPDOWN,
+                )),
                 vol.Required(
                     CONF_RECORDING_TIMEOUT_ENABLED,
                     default=values.get(CONF_RECORDING_TIMEOUT_ENABLED, bool(values.get(CONF_RECORDING_DURATION_HOURS))),

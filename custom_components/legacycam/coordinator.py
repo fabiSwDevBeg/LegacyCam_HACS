@@ -20,7 +20,9 @@ from .const import (
     CONF_MOTION_THRESHOLD,
     CONF_MOTION_TIMEOUT_ENABLED,
     CONF_RECORDING_DURATION_HOURS,
+    CONF_RECORDING_MAX_RESOLUTION,
     CONF_RECORDING_PATH,
+    CONF_RECORDING_QUALITY_ENABLED,
     CONF_RECORDING_RETENTION_HOURS,
     CONF_RECORDING_SEGMENT_SECONDS,
     CONF_RECORDING_TIMEOUT_ENABLED,
@@ -32,11 +34,13 @@ from .const import (
     DEFAULT_MOTION_SAMPLE_INTERVAL,
     DEFAULT_MOTION_THRESHOLD,
     DEFAULT_RECORDING_DURATION_HOURS,
+    DEFAULT_RECORDING_MAX_RESOLUTION,
     DEFAULT_RECORDING_PATH,
     DEFAULT_RECORDING_RETENTION_HOURS,
     DEFAULT_RECORDING_SEGMENT_SECONDS,
     DOMAIN,
     LEGACY_RECORDING_PATH,
+    RECORDING_RESOLUTIONS,
     UPDATE_INTERVAL_SECONDS,
 )
 from .entity_stream import CameraEntityStreamHub
@@ -88,6 +92,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
         self._motion_task = None
         self._recording_task = None
         self._active_segment_seconds = None
+        self._active_resolution = None
         self._retention_task = None
         self._motion_flash_owned = False
         self._flash_until = 0
@@ -164,6 +169,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
                 not self.recording_enabled
                 or previous_path != self.recording_path
                 or self._active_segment_seconds != self.recording_segment_seconds
+                or self._active_resolution != self.recording_max_resolution
                 or self.stream.show_timestamp != show_timestamp
             ):
                 await self._cancel_task("_recording_task")
@@ -240,6 +246,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
     def _start_recording(self):
         if self.recording_enabled and not self._stopping:
             self._active_segment_seconds = self.recording_segment_seconds
+            self._active_resolution = self.recording_max_resolution
             self._recording_task = self._background_task(self._recording_loop(), "recording")
 
     async def _recording_loop(self):
@@ -253,6 +260,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
                     await record_stream(
                         self.hass, queue, self.recording_path, ffmpeg,
                         self._active_segment_seconds, self._recording_started,
+                        max_resolution=self._active_resolution,
                     )
                 except Exception as err:
                     error = str(err) or type(err).__name__
@@ -298,6 +306,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
             "recording": self.recording_enabled,
             "recording_path": str(self.recording_path),
             "recording_error": self.recording_error,
+            "recording_max_resolution": self.recording_max_resolution,
             "recording_duration_hours": self.recording_duration_hours,
             "recording_timeout_enabled": self.recording_timeout_enabled,
             "recording_elapsed_seconds": self.recording_elapsed_seconds,
@@ -440,6 +449,13 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
     @property
     def recording_segment_seconds(self):
         return self.entry.options.get(CONF_RECORDING_SEGMENT_SECONDS, DEFAULT_RECORDING_SEGMENT_SECONDS)
+
+    @property
+    def recording_max_resolution(self):
+        if not self.entry.options.get(CONF_RECORDING_QUALITY_ENABLED, False):
+            return None
+        value = self.entry.options.get(CONF_RECORDING_MAX_RESOLUTION, DEFAULT_RECORDING_MAX_RESOLUTION)
+        return value if value in RECORDING_RESOLUTIONS else DEFAULT_RECORDING_MAX_RESOLUTION
 
     @property
     def recording_timeout_enabled(self):

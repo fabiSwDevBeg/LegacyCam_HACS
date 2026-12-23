@@ -92,7 +92,20 @@ async def _stop_process(process):
             await process.wait()
 
 
-async def record_stream(hass, frames, root, ffmpeg, segment_seconds, started):
+def _scale_args(max_resolution):
+    """Cap the shorter side for both portrait and landscape H.264 recordings."""
+    if max_resolution is None:
+        return []
+    limit = int(max_resolution.removesuffix("p"))
+    # Bound only the shorter side. FFmpeg fits the other side and keeps both even.
+    return ["-vf", (
+        f"scale=w='if(lt(iw,ih),min(iw,{limit}),iw)'"
+        f":h='if(lt(iw,ih),ih,min(ih,{limit}))'"
+        ":force_original_aspect_ratio=decrease:force_divisible_by=2"
+    )]
+
+
+async def record_stream(hass, frames, root, ffmpeg, segment_seconds, started, *, max_resolution=None):
     """Record one continuous stretch of frames, closing the file on disconnect."""
     frame = await frames.get()
     while frame is None:
@@ -106,6 +119,7 @@ async def record_stream(hass, frames, root, ffmpeg, segment_seconds, started):
         "-use_wallclock_as_timestamps", "1", "-probesize", "32", "-analyzeduration", "1",
         "-f", "image2pipe", "-vcodec", "mjpeg", "-framerate", "5", "-i", "pipe:0",
         "-map", "0:v:0", "-an", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+        *_scale_args(max_resolution),
         "-fps_mode", "vfr", "-g", str(segment_seconds * 5),
         "-force_key_frames", f"expr:gte(t,n_forced*{segment_seconds})",
         "-f", "segment", "-segment_time", str(segment_seconds),
