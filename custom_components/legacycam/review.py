@@ -1,6 +1,7 @@
 """Private, per-camera examples for reviewing detected faces and people."""
 
 import asyncio
+from collections import defaultdict
 from datetime import datetime, timezone
 from base64 import b64decode, b64encode
 from io import BytesIO
@@ -9,6 +10,8 @@ import json
 from PIL import Image
 
 from homeassistant.helpers.storage import Store
+
+from .calibration import Calibration
 
 KINDS = ("people", "faces")
 _MAX_EXAMPLES = 120
@@ -47,12 +50,16 @@ def _review_positive_match(sample, example):
 
 
 def matching_label(sample, examples, *, for_review=False):
+    if for_review:
+        examples = tuple(
+            item for item in examples if "rotation" not in item or sample.get("rotation") == item["rotation"]
+        )
     candidates = [
         item for item in examples if item["kind"] == sample["kind"] and _similar(sample, item)
     ]
     if candidates:
         nearest = min(candidates, key=lambda item: (
-            _distance(sample["signature"], item["signature"]), item["label"] == "false",
+            "rotation" in item, _distance(sample["signature"], item["signature"]), item["label"] == "false",
         ))
         return nearest["label"]
     if for_review and any(
@@ -63,10 +70,10 @@ def matching_label(sample, examples, *, for_review=False):
     return None
 
 
-def analyze_detections(frame, rotation, detections, examples, collect):
+def analyze_detections(frame, rotation, detections, examples, collect, scores=None, calibration=False):
     """Filter visually similar false hits and retain bounded, cropped JPEGs for review."""
-    if not any(detections.values()) or not (examples or collect):
-        return detections, []
+    if not any(detections.values()) or not (examples or collect or calibration):
+        return detections, [], []
     with Image.open(BytesIO(frame)) as image:
         oriented = image.convert("RGB")
     if rotation:
@@ -76,22 +83,28 @@ def analyze_detections(frame, rotation, detections, examples, collect):
     width, height = oriented.size
     filtered = {kind: [] for kind in detections}
     samples = []
+    calibration_samples = []
+    examples = tuple(item for item in examples if item.get("rotation", rotation) == rotation)
     for kind, boxes in detections.items():
-        for box in boxes:
+        for index, box in enumerate(boxes):
             x1, y1, x2, y2 = box
             crop = oriented.crop((int(x1 * width), int(y1 * height), max(int(x1 * width) + 1, round(x2 * width)),
                                   max(int(y1 * height) + 1, round(y2 * height))))
             signature = crop.resize((10, 10), Image.Resampling.BILINEAR).tobytes()
-            sample = {"kind": kind, "box": box, "signature": signature}
+            sample = {"kind": kind, "box": box, "signature": signature, "rotation": rotation}
+            if calibration:
+                calibration_samples.append(sample)
             if matching_label(sample, examples) == "false":
                 continue
             filtered[kind].append(box)
             if collect:
+                if scores is not None and (score := scores[kind][index]) is not None:
+                    sample = {**sample, "score": score}
                 crop.thumbnail((256, 256), Image.Resampling.LANCZOS)
                 output = BytesIO()
                 crop.save(output, "JPEG", quality=78)
                 samples.append({**sample, "image": b64encode(output.getvalue()).decode("ascii")})
-    return filtered, samples
+    return filtered, samples, calibration_samples
 
 
 def _encode(item):
@@ -99,7 +112,10 @@ def _encode(item):
 
 
 def _decode(item):
-    return {**item, "signature": b64decode(item["signature"])}
+    signature = b64decode(item["signature"])
+    if len(signature) != 300 or len(item["box"]) != 4 or item["kind"] not in KINDS:
+        raise ValueError("Invalid detection descriptor")
+    return {**item, "signature": signature}
 
 
 class ReviewFeedback:
@@ -107,6 +123,7 @@ class ReviewFeedback:
         self._store = Store(hass, 1, storage_key, private=True)
         self._lock = asyncio.Lock()
         self.examples = ()
+        self.calibration = Calibration(_similar)
 
     async def async_load(self):
         stored = await self._store.async_load() or {}
@@ -131,14 +148,28 @@ class ReviewFeedback:
                 "clip": filename, "index": index, "kind": sample["kind"], "box": sample["box"],
                 "signature": sample["signature"], "label": label,
             })
-        next_examples = next_examples[-_MAX_EXAMPLES:]
-        await self._store.async_save({"examples": [_encode(item) for item in next_examples]})
-        self.examples = tuple(next_examples)
+        manual = [item for item in next_examples if "rotation" not in item]
+        calibrated = [item for item in next_examples if "rotation" in item]
+        await self._save((*manual[-_MAX_EXAMPLES:], *calibrated))
+
+    async def async_save_calibration(self, examples, rotation):
+        async with self._lock:
+            manual = [item for item in self.examples if "rotation" not in item]
+            calibrated = (
+                {**sample, "clip": None, "index": index, "rotation": rotation}
+                for index, sample in enumerate(examples)
+            )
+            await self._save((*manual, *calibrated))
+
+    async def _save(self, examples):
+        await self._store.async_save({"examples": [_encode(item) for item in examples]})
+        self.examples = tuple(examples)
 
     async def async_clear(self):
         async with self._lock:
             await self._store.async_save({"examples": []})
             self.examples = ()
+            self.calibration.cancel()
 
 
 class ClipDetections:
@@ -228,5 +259,63 @@ def review_page(root, examples, include_similar, page, size):
             results.append({
                 "clip": clip.name, "index": index, "kind": sample["kind"], "image": sample["image"],
                 "label": label, "similar": similar, "start": recorded.timestamp(),
+                "score": sample.get("score"),
             })
     return results, False, omitted
+
+
+def review_summary(root, examples, page, size):
+    """Choose representative doubts across recording hours. The full view keeps all crops."""
+    by_hour = defaultdict(list)
+    for path in sorted(root.glob("legacycam_*.review.json"), reverse=True):
+        try:
+            hour = datetime.strptime(path.name[10:21], "%Y%m%d_%H").replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        if hour not in by_hour and len(by_hour) == 36:
+            break
+        by_hour[hour].append(path)
+    marked = {(item["clip"], item["index"]) for item in examples}
+    recent = {kind: [] for kind in KINDS}
+    hourly = []
+    for paths in by_hour.values():
+        candidates = []
+        if len(paths) > 8:
+            paths = [paths[i * (len(paths) - 1) // 7] for i in range(8)]
+        for path in paths:
+            clip = path.with_suffix("").with_suffix(".mp4")
+            if clip.is_symlink() or not clip.is_file():
+                continue
+            try:
+                start = datetime.strptime(clip.name[10:25], "%Y%m%d_%H%M%S").replace(tzinfo=timezone.utc).timestamp()
+            except ValueError:
+                continue
+            for index, sample in enumerate(read_samples(clip)):
+                if (clip.name, index) not in marked:
+                    candidates.append((sample, clip.name, index, start))
+        chosen = {kind: [] for kind in KINDS}
+        for kind in KINDS:
+            earlier = recent[kind]
+            count = 0
+            ordered = sorted(
+                (item for item in candidates if item[0]["kind"] == kind),
+                key=lambda item: (item[0]["score"] if isinstance(item[0].get("score"), (int, float)) else 0.65, -item[3]),
+            )
+            for sample, clip, index, start in ordered:
+                if any(abs(start - t) < 60 or _review_positive_match(sample, other) for t, other in earlier):
+                    continue
+                if matching_label(sample, examples, for_review=True):
+                    continue
+                earlier.append((start, sample))
+                chosen[kind].append({
+                    "clip": clip, "index": index, "kind": kind, "image": sample["image"],
+                    "start": start, "label": None, "similar": None, "score": sample.get("score"),
+                })
+                count += 1
+                if count == 2:
+                    break
+        hourly.append(chosen)
+    result = [group[kind][index] for index in range(2) for group in hourly for kind in KINDS
+              if index < len(group[kind])]
+    result = result[:36]
+    return result[page * size:(page + 1) * size], len(result) > (page + 1) * size, 0

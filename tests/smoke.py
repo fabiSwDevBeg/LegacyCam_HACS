@@ -566,6 +566,30 @@ async def check_source(hass, auth, iphone):
                 cards = (await response.json())["cards"]
                 manual = next(item for item in cards if item["clip"] == original.name and item["index"] == manual_index)
                 assert manual["kind"] == "faces" and manual["label"] == "true" and manual["image"]
+            from custom_components.legacycam import calibration as calibration_module
+
+            calibration_url = endpoint + "/calibration"
+            async def calibrate(action):
+                async with client.post(calibration_url, json={"action": action}) as response:
+                    response.raise_for_status()
+                    return await response.json()
+
+            capture = coordinator.review.calibration
+            with patch.object(calibration_module, "_SECONDS", 5), patch.object(calibration_module, "_MIN_FRAMES", 3):
+                vision_response = {"faces": [], "people": [[0.05, 0.6, 0.25, 0.95]]}
+                assert (await calibrate("empty"))["remaining"] == 5
+                await wait_for(lambda: capture.status(coordinator.calibration_context)["ready"], timeout=8)
+                vision_response = {"faces": [[0.1, 0.1, 0.5, 0.5]], "people": [[0.5, 0.3, 0.8, 0.8]]}
+                await calibrate("person")
+                await wait_for(lambda: capture.status(coordinator.calibration_context)["ready"], timeout=8)
+                assert (await calibrate("save"))["saved"] >= 3
+            await persisted.async_load()
+            calibrated = [item for item in persisted.examples if "rotation" in item]
+            assert {(item["kind"], item["label"]) for item in calibrated} == {
+                ("people", "false"), ("people", "true"), ("faces", "true"),
+            }
+            assert any(item["clip"] == original.name for item in persisted.examples)
+            assert coordinator.motion_detection_enabled
 
         options = await hass.config_entries.options.async_init(entry.entry_id)
         await configure_options(hass, options, {"detect_faces": False, "detect_people": False})
@@ -578,7 +602,29 @@ async def check_source(hass, auth, iphone):
         server.close_clients()
         await server.wait_closed()
         await detector.cleanup()
-    print("Verified recording and manual crops, feedback filtering and per-camera notifications.")
+    print("Verified review, two-stage calibration on the shared stream, and per-camera notifications.")
+
+
+def check_review_summary():
+    from custom_components.legacycam.review import _encode, _write_samples, review_page, review_summary
+
+    sample = {"kind": "people", "box": [0.1, 0.1, 0.4, 0.4], "signature": bytes(range(150)) * 2,
+              "score": 0.49, "image": "example"}
+    different = {**sample, "signature": bytes(reversed(sample["signature"])), "score": 0.61}
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        for timestamp, crop in [
+            ("20261225_100100", sample), ("20261225_100120", {**sample, "score": 0.58}),
+            ("20261225_100200", sample), ("20261225_090100", different),
+        ]:
+            clip = root / f"legacycam_{timestamp}_aaaaaaaaaaaa_1p0f.mp4"
+            clip.touch()
+            _write_samples(clip, [_encode(crop)])
+        summary, more, _ = review_summary(root, (), 0, 18)
+        assert not more
+        assert [item["clip"][10:25] for item in summary] == ["20261225_100200", "20261225_090100"]
+        details, _, _ = review_page(root, (), False, 0, 18)
+        assert len(details) == 4
 
 
 async def main():
@@ -605,6 +651,7 @@ async def main():
 
             from custom_components.legacycam.stream import _render_frame
 
+            check_review_summary()
             for motion in (False, True):
                 sample = _render_frame(jpeg_frame("black"), 90, None if motion else "2026-12-23T12:00:00Z", motion)
                 with Image.open(BytesIO(sample)) as image:

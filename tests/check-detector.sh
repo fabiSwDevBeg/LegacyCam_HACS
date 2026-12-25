@@ -21,7 +21,7 @@ try:
     assert ok
     url = f"http://127.0.0.1:{server.server_port}/detect?kinds=faces,people&rotation=90"
     with urlopen(Request(url, data=jpeg.tobytes()), timeout=20) as response:
-        assert json.load(response) == {"faces": [], "people": []}
+        assert json.load(response) == {"faces": [], "people": [], "scores": {"faces": [], "people": []}}
     print("Verified detector model loading and HTTP response offline.")
 finally:
     server.shutdown()

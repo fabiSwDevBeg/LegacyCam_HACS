@@ -31,6 +31,8 @@ async def detect_objects(stream, url, kinds, review):
                 rotation = stream.rotation
                 generation = stream.connection_generation
                 samples = ()
+                calibration = review.calibration
+                calibrating = calibration.collecting(captured)
                 try:
                     async with session.post(
                         url, data=frame, headers={"Content-Type": "image/jpeg"},
@@ -40,12 +42,14 @@ async def detect_objects(stream, url, kinds, review):
                         response.raise_for_status()
                         if response.status != 200:
                             raise ValueError("Unexpected detector response")
-                        detections = _boxes(await response.json(), kinds)
-                    if review.examples or stream.detection_observers:
-                        detections, samples = await stream.hass.async_add_executor_job(
+                        detections, scores = _boxes(await response.json(), kinds)
+                    if review.examples or stream.detection_observers or calibrating:
+                        detections, samples, training = await stream.hass.async_add_executor_job(
                             analyze_detections, frame, rotation, detections, review.examples,
-                            bool(stream.detection_observers),
+                            bool(stream.detection_observers), scores, calibrating,
                         )
+                        if calibrating and stream.connected and generation == stream.connection_generation:
+                            calibration.observe(training, captured, generation, rotation)
                 except Exception:
                     detections = {}
                     if not failed:
@@ -63,15 +67,22 @@ async def detect_objects(stream, url, kinds, review):
 
 def _boxes(payload, kinds):
     output = {}
+    scores = {}
+    raw_scores = payload.get("scores")
     for kind in kinds:
         valid = []
+        valid_scores = []
         boxes = payload[kind]
+        confidence = raw_scores.get(kind) if isinstance(raw_scores, dict) else None
         if not isinstance(boxes, list):
             raise ValueError("Invalid detection list")
-        for box in boxes[:32]:
+        for index, box in enumerate(boxes[:32]):
             if len(box) == 4 and all(isinstance(point, (float, int)) and 0 <= point <= 1 for point in box):
                 x1, y1, x2, y2 = box
                 if x1 < x2 and y1 < y2:
                     valid.append((x1, y1, x2, y2))
+                    score = confidence[index] if isinstance(confidence, list) and index < len(confidence) else None
+                    valid_scores.append(score if type(score) in (float, int) and 0 <= score <= 1 else None)
         output[kind] = valid
-    return output
+        scores[kind] = valid_scores
+    return output, scores

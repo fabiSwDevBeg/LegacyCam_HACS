@@ -11,9 +11,9 @@ import numpy as np
 
 MAX_JPEG_BYTES = 8 * 1024 * 1024
 cv2.setNumThreads(1)
-FACE = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-if FACE.empty():
-    raise RuntimeError("Could not load OpenCV frontal face cascade")
+FACE = cv2.FaceDetectorYN.create(
+    str(Path(__file__).with_name("yunet.onnx")), "", (320, 320), 0.65, 0.3, 500,
+)
 PERSON_CONFIDENCE = float(os.environ.get("LEGACYCAM_PERSON_CONFIDENCE", "0.45"))
 if not 0 < PERSON_CONFIDENCE < 1:
     raise ValueError("LEGACYCAM_PERSON_CONFIDENCE must be between 0 and 1")
@@ -46,26 +46,29 @@ def detect_people(frame):
     scores = prediction[:, 4] * prediction[:, 5]  # class 0 is person
     selected = (scores >= PERSON_CONFIDENCE) & (prediction[:, 5:].argmax(axis=1) == 0)
     if not selected.any():
-        return []
+        return [], []
     boxes = prediction[selected, :4].copy()
     strides = YOLOX_STRIDES[selected]
     boxes[:, :2] = (boxes[:, :2] + YOLOX_GRID[selected]) * strides
     boxes[:, 2:] = np.exp(boxes[:, 2:]) * strides
     boxes[:, :2] -= boxes[:, 2:] / 2
-    keep = cv2.dnn.NMSBoxes(boxes.tolist(), scores[selected].tolist(), PERSON_CONFIDENCE, 0.45)
-    return normalize_boxes((boxes[i] for i in keep), resized_width, resized_height)
+    selected_scores = scores[selected].tolist()
+    keep = cv2.dnn.NMSBoxes(boxes.tolist(), selected_scores, PERSON_CONFIDENCE, 0.45)
+    return normalize_boxes(((boxes[i], selected_scores[i]) for i in keep), resized_width, resized_height)
 
 
 def normalize_boxes(boxes, width, height):
     normalized = []
-    for x, y, w, h in boxes:
+    confidence = []
+    for (x, y, w, h), score in boxes:
         x1 = max(0, float(x) / width)
         y1 = max(0, float(y) / height)
         x2 = min(1, float(x + w) / width)
         y2 = min(1, float(y + h) / height)
         if x1 < x2 and y1 < y2:
             normalized.append([x1, y1, x2, y2])
-    return normalized
+            confidence.append(round(float(score), 4))
+    return normalized, confidence
 
 
 def detect(jpeg, kinds, rotation):
@@ -80,13 +83,15 @@ def detect(jpeg, kinds, rotation):
         frame = cv2.resize(frame, (max(1, round(width * scale)), max(1, round(height * scale))))
     height, width = frame.shape[:2]
     detections = {}
+    scores = {}
     if "faces" in kinds:
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        faces = FACE.detectMultiScale(gray, scaleFactor=1.1, minNeighbors=5, minSize=(24, 24))
-        detections["faces"] = normalize_boxes(faces, width, height)
+        FACE.setInputSize((width, height))
+        _, faces = FACE.detect(frame)
+        pairs = () if faces is None else ((row[:4], row[-1]) for row in faces)
+        detections["faces"], scores["faces"] = normalize_boxes(pairs, width, height)
     if "people" in kinds:
-        detections["people"] = detect_people(frame)
-    return detections
+        detections["people"], scores["people"] = detect_people(frame)
+    return {**detections, "scores": scores}
 
 
 class Handler(BaseHTTPRequestHandler):

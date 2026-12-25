@@ -16,7 +16,7 @@ from homeassistant.helpers import entity_registry as er
 
 from .const import DOMAIN, ROTATIONS
 from .recording import CLIP_NAME, clip_path, list_clips
-from .review import KINDS, analyze_detections, read_samples, review_page
+from .review import KINDS, analyze_detections, read_samples, review_page, review_summary
 from .util import entity_key
 
 _API = "/api/legacycam"
@@ -33,6 +33,7 @@ async def async_setup_panel(hass):
     hass.http.register_view(ClipView(hass))
     hass.http.register_view(RotationPreviewView(hass))
     hass.http.register_view(SecurityView(hass))
+    hass.http.register_view(CalibrationView(hass))
     hass.http.register_view(PositiveCropView(hass))
     await async_register_panel(
         hass,
@@ -40,7 +41,7 @@ async def async_setup_panel(hass):
         webcomponent_name="legacycam-panel",
         sidebar_title="LegacyCam",
         sidebar_icon="mdi:cctv",
-        module_url=f"{module_url}?v=1.8.5",
+        module_url=f"{module_url}?v=1.8.7",
         require_admin=True,
     )
 
@@ -50,7 +51,7 @@ async def async_setup_panel(hass):
         webcomponent_name="legacycam-security-panel",
         sidebar_title="LegacyCam Security",
         sidebar_icon="mdi:shield-search",
-        module_url=f"{module_url}?v=1.8.5",
+        module_url=f"{module_url}?v=1.8.7",
         require_admin=True,
     )
 
@@ -94,6 +95,7 @@ class CamerasView(LegacyCamView):
             cameras.append({
                 "id": entry_id,
                 "name": camera.entry.title,
+                "camera_entity": registry.async_get_entity_id("camera", DOMAIN, f"legacycam_{key}"),
                 "rotation": camera.rotation,
                 "address": camera.address,
                 "connectivity": registry.async_get_entity_id("binary_sensor", DOMAIN, f"legacycam_online_{key}"),
@@ -191,10 +193,15 @@ class SecurityView(LegacyCamView):
                 raise ValueError
         except ValueError:
             raise web.HTTPBadRequest(text="Invalid review page") from None
-        cards, more, omitted = await self.hass.async_add_executor_job(
-            review_page, camera.recording_path, camera.review.examples,
-            request.query.get("reviewed") == "1", page, 18,
-        )
+        reviewed = request.query.get("reviewed") == "1"
+        if reviewed or request.query.get("mode") == "all":
+            cards, more, omitted = await self.hass.async_add_executor_job(
+                review_page, camera.recording_path, camera.review.examples, reviewed, page, 18,
+            )
+        else:
+            cards, more, omitted = await self.hass.async_add_executor_job(
+                review_summary, camera.recording_path, camera.review.examples, page, 18,
+            )
         return self.json(
             {"cards": cards, "has_next": more, "hidden": omitted, "examples": len(camera.review.examples)},
             headers={"Cache-Control": "private, no-store"},
@@ -235,6 +242,46 @@ class SecurityView(LegacyCamView):
         return self.json({"ok": True})
 
 
+class CalibrationView(LegacyCamView):
+    url = f"{_API}/security/{{entry_id}}/calibration"
+    name = "api:legacycam:calibration"
+
+    async def get(self, request, entry_id):
+        self.require_admin(request)
+        camera = self.camera(entry_id)
+        context = camera.calibration_context
+        state = camera.review.calibration.status(context)
+        return self.json(
+            {**state, "available": context is not None}, headers={"Cache-Control": "private, no-store"},
+        )
+
+    async def post(self, request, entry_id):
+        self.require_admin(request)
+        camera = self.camera(entry_id)
+        calibration = camera.review.calibration
+        try:
+            action = (await request.json())["action"]
+        except (ValueError, KeyError, TypeError):
+            raise web.HTTPBadRequest(text="Invalid calibration action") from None
+        if action == "cancel":
+            calibration.cancel()
+            return self.json(calibration.status(camera.calibration_context))
+        context = camera.calibration_context
+        if context is None:
+            raise web.HTTPConflict(text="Camera and both detectors must be enabled")
+        try:
+            if action in ("empty", "person"):
+                return self.json(calibration.start(action, context))
+            if action == "save":
+                examples = calibration.examples(context)
+                await camera.review.async_save_calibration(examples, context[1])
+                calibration.cancel()
+                return self.json({"saved": len(examples)})
+        except ValueError as err:
+            raise web.HTTPConflict(text=str(err)) from None
+        raise web.HTTPBadRequest(text="Invalid calibration action")
+
+
 class PositiveCropView(LegacyCamView):
     url = f"{_API}/security/{{entry_id}}/positive"
     name = "api:legacycam:positive_crop"
@@ -269,7 +316,7 @@ class PositiveCropView(LegacyCamView):
         try:
             async with asyncio.timeout(12), self._encoders:
                 frame = await self._frame(clip, offset)
-            _, samples = await self.hass.async_add_executor_job(
+            _, samples, _ = await self.hass.async_add_executor_job(
                 analyze_detections, frame, 0, {kind: [box]}, (), True,
             )
             index = await camera.review.async_add_positive(self.hass, clip, samples[0])

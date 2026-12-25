@@ -18,6 +18,15 @@ const labels = {
     resetPrompt: "Remove the saved examples for this camera?",
     noReview: "No detections to review in the available recordings.",
     reviewError: "Could not load or save detection feedback.",
+    reviewView: "View", reviewSummary: "Summary of doubts", reviewAll: "All pending crops",
+    confidence: "Model confidence", calibration: "Calibrate camera",
+    calibrationHelp: "Leave the frame empty for 20 seconds. Then show one person with their face visible for 20 seconds. Start each step when ready.",
+    calibrationUnavailable: "Bring the camera online and enable person and face detection.",
+    emptyScene: "1. Empty scene", personScene: "2. Person and face", saveCalibration: "Apply calibration",
+    cancelCalibration: "Cancel", calibrationFailed: "Capture failed. Check the image and detector and retry this step.",
+    calibrationEmptyReady: "Empty scene captured. Walk into frame and start step 2.",
+    calibrationPersonReady: "Person and face captured. Apply to save for this camera.",
+    calibrationSaved: "Calibration applied.",
     previous: "Previous", next: "Next", play: "Play", close: "Close player",
   },
   it: {
@@ -39,6 +48,15 @@ const labels = {
     resetPrompt: "Rimuovere tutti gli esempi salvati per questa telecamera?",
     noReview: "Nessun rilevamento da rivedere nelle registrazioni disponibili.",
     reviewError: "Impossibile caricare o salvare i giudizi sui rilevamenti.",
+    reviewView: "Vista", reviewSummary: "Riepilogo dei dubbi", reviewAll: "Tutti i ritagli da valutare",
+    confidence: "Confidenza del modello", calibration: "Calibra telecamera",
+    calibrationHelp: "Lascia l’inquadratura vuota per 20 secondi. Poi resta in campo per 20 secondi con il viso visibile e senza altre persone. Avvia ogni fase quando sei pronto.",
+    calibrationUnavailable: "Porta la telecamera online e abilita il rilevamento di persone e volti.",
+    emptyScene: "1. Scena vuota", personScene: "2. Persona e viso", saveCalibration: "Applica calibrazione",
+    cancelCalibration: "Annulla", calibrationFailed: "Campioni insufficienti. Controlla inquadratura e rilevatore e riprova questa fase.",
+    calibrationEmptyReady: "Scena vuota acquisita. Entra nell’inquadratura e avvia la seconda fase.",
+    calibrationPersonReady: "Persona e viso acquisiti. Applica per salvare su questa telecamera.",
+    calibrationSaved: "Calibrazione applicata.",
     previous: "Precedente", next: "Avanti", play: "Riproduci", close: "Chiudi video",
   },
 };
@@ -55,6 +73,7 @@ class LegacyCamPanel extends HTMLElement {
     this._request = 0;
     this._page = 0;
     this._reviewRequest = 0;
+    this._calibrationRequest = 0;
   }
 
   connectedCallback() {
@@ -66,6 +85,7 @@ class LegacyCamPanel extends HTMLElement {
     this._reviewRequest++;
     this._closeVideo();
     this._closePreview();
+    this._stopCalibrationPolling();
   }
 
   set hass(hass) {
@@ -149,7 +169,9 @@ class LegacyCamPanel extends HTMLElement {
         .review-card { display: grid; align-content: start; gap: 8px; border: 1px solid var(--divider-color);
           border-radius: 8px; padding: 10px; min-width: 0; }
         .review-card img { width: 100%; height: 168px; object-fit: contain; background: var(--secondary-background-color); }
-        .review-checkbox { display: inline-flex; align-items: center; gap: 6px; }
+        #calibrationPanel { margin-top: 16px; }
+        #calibrationPanel summary { cursor: pointer; }
+        #calibrationImage { max-width: 100%; max-height: 36vh; display: block; margin: 12px 0; }
         .dot.online { background: var(--success-color, #43a047); }
         #previewImage { display: block; max-width: 100%; max-height: 55vh; margin-top: 12px; }
         video { width: 100%; max-height: 65vh; margin-top: 12px; }
@@ -195,9 +217,25 @@ class LegacyCamPanel extends HTMLElement {
           <h2>${this.t.review}</h2>
           <nav>
             <label>${this.t.camera}<select id="reviewCamera"></select></label>
-            <label class="review-checkbox"><input type="checkbox" id="showReviewed">${this.t.showReviewed}</label>
+            <label>${this.t.reviewView}<select id="reviewMode">
+              <option value="summary">${this.t.reviewSummary}</option>
+              <option value="all">${this.t.reviewAll}</option>
+              <option value="reviewed">${this.t.showReviewed}</option>
+            </select></label>
             <button type="button" id="resetReview" disabled>${this.t.clearFeedback}</button>
           </nav>
+          <details id="calibrationPanel">
+            <summary>${this.t.calibration}</summary>
+            <p>${this.t.calibrationHelp}</p>
+            <img id="calibrationImage" alt="${this.t.preview}" hidden>
+            <nav>
+              <button type="button" id="calibrationEmpty" disabled>${this.t.emptyScene}</button>
+              <button type="button" id="calibrationPerson" disabled>${this.t.personScene}</button>
+              <button type="button" id="calibrationSave" disabled>${this.t.saveCalibration}</button>
+              <button type="button" id="calibrationCancel" disabled>${this.t.cancelCalibration}</button>
+            </nav>
+            <p id="calibrationStatus" role="status"></p>
+          </details>
           <p id="reviewStatus" role="status"></p>
           <div id="reviewCards"></div>
           <nav id="reviewPages" hidden>
@@ -246,8 +284,14 @@ class LegacyCamPanel extends HTMLElement {
       this._request++;
       this._closeVideo();
       this._loadReview(0);
+      this._refreshCalibration();
     });
-    this.$.showReviewed.addEventListener("change", () => this._loadReview(0));
+    this.$.reviewMode.addEventListener("change", () => this._loadReview(0));
+    this.$.calibrationPanel.addEventListener("toggle", () => this._refreshCalibration());
+    this.$.calibrationEmpty.addEventListener("click", () => this._refreshCalibration("empty"));
+    this.$.calibrationPerson.addEventListener("click", () => this._refreshCalibration("person"));
+    this.$.calibrationSave.addEventListener("click", () => this._refreshCalibration("save"));
+    this.$.calibrationCancel.addEventListener("click", () => this._refreshCalibration("cancel"));
     this.$.reviewPrev.addEventListener("click", () => this._loadReview(this._reviewPage - 1));
     this.$.reviewNext.addEventListener("click", () => this._loadReview(this._reviewPage + 1));
     this.$.resetReview.addEventListener("click", () => {
@@ -458,7 +502,8 @@ class LegacyCamPanel extends HTMLElement {
     }
     this.$.reviewStatus.textContent = this.t.loading;
     try {
-      const query = new URLSearchParams({ page, reviewed: this.$.showReviewed.checked ? 1 : 0 });
+      const mode = this.$.reviewMode.value;
+      const query = new URLSearchParams({ page, mode, reviewed: mode === "reviewed" ? 1 : 0 });
       const result = await this._hass.callApi("GET", "legacycam/security/" + encodeURIComponent(camera) + "?" + query);
       if (id !== this._reviewRequest) return;
       this._reviewPage = page;
@@ -487,6 +532,11 @@ class LegacyCamPanel extends HTMLElement {
       this._hass.language, { dateStyle: "medium", timeStyle: "short" },
     ).format(date);
     card.append(this._badge(item.kind, item.kind === "faces" ? "mdi:face-recognition" : "mdi:account"), recorded, image);
+    if (typeof item.score === "number") {
+      const confidence = document.createElement("small");
+      confidence.textContent = this.t.confidence + " " + Math.round(item.score * 100) + "%";
+      card.append(confidence);
+    }
     if (item.label || item.similar) {
       const status = document.createElement("small");
       const label = (item.label || item.similar) === "true" ? this.t.confirmed : this.t.rejected;
@@ -509,6 +559,66 @@ class LegacyCamPanel extends HTMLElement {
     actions.append(play);
     card.append(actions);
     return card;
+  }
+
+  _stopCalibrationPolling() {
+    this._calibrationRequest++;
+    clearTimeout(this._calibrationTimer);
+    const image = this.$?.calibrationImage;
+    image?.removeAttribute("src");
+    if (image) image.hidden = true;
+  }
+
+  async _refreshCalibration(action) {
+    if (!this.$?.calibrationPanel.open) {
+      this._stopCalibrationPolling();
+      return;
+    }
+    const id = ++this._calibrationRequest;
+    clearTimeout(this._calibrationTimer);
+    const controls = [this.$.calibrationEmpty, this.$.calibrationPerson, this.$.calibrationSave, this.$.calibrationCancel];
+    if (action) controls.forEach(button => { button.disabled = true; });
+    const camera = this._cameras.find(item => item.id === this.$.reviewCamera.value);
+    const image = this.$.calibrationImage;
+    if (!camera) return;
+    const entity = camera.camera_entity;
+    const token = this._hass.states[entity]?.attributes?.access_token;
+    const src = token ? this._hass.hassUrl(`/api/camera_proxy_stream/${entity}?token=${encodeURIComponent(token)}`) : "";
+    if (src && image.src !== src) image.src = src;
+    if (!src) image.removeAttribute("src");
+    image.hidden = !src;
+    const endpoint = "legacycam/security/" + encodeURIComponent(camera.id) + "/calibration";
+    let message = "";
+    try {
+      if (action) await this._hass.callApi("POST", endpoint, {action});
+      if (action === "save") message = this.t.calibrationSaved;
+    } catch (error) {
+      message = this.t.calibrationFailed;
+    }
+    try {
+      const state = await this._hass.callApi("GET", endpoint);
+      if (id !== this._calibrationRequest) return;
+      this.$.calibrationEmpty.disabled = !state.available || state.remaining > 0;
+      this.$.calibrationPerson.disabled = !state.available || state.remaining > 0 ||
+        !(state.phase === "person" || state.phase === "empty" && state.ready);
+      this.$.calibrationSave.disabled = !state.available || state.phase !== "person" || !state.ready;
+      this.$.calibrationCancel.disabled = !state.phase;
+      if (state.remaining) {
+        message = `${state.phase === "empty" ? this.t.emptyScene : this.t.personScene} · ${state.remaining} s`;
+      } else if (!message && state.phase) {
+        message = state.ready
+          ? state.phase === "empty" ? this.t.calibrationEmptyReady : this.t.calibrationPersonReady
+          : this.t.calibrationFailed;
+      }
+      this.$.calibrationStatus.textContent = state.available ? message : this.t.calibrationUnavailable;
+      if (action === "save" && message === this.t.calibrationSaved) this._loadReview(0);
+      if (state.remaining) this._calibrationTimer = setTimeout(() => this._refreshCalibration(), 1000);
+    } catch (error) {
+      if (id === this._calibrationRequest) {
+        controls.forEach(button => { button.disabled = true; });
+        this.$.calibrationStatus.textContent = this.t.calibrationFailed;
+      }
+    }
   }
 
   async _saveReview(payload, actions) {

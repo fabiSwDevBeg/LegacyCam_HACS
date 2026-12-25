@@ -186,6 +186,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
             kinds = tuple(kind for kind in ("faces", "people") if options.get(f"detect_{kind}"))
             config = options.get("detector_url", DEFAULT_DETECTOR_URL), self.rotation, kinds
             if config != self._vision_config:
+                self.review.calibration.cancel()
                 await self._cancel_task("_vision_task")
                 self._vision_config = config
                 if kinds:
@@ -196,6 +197,12 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
                 frozenset(kind for kind in OVERLAYS if options.get(f"show_{kind}")),
                 frozenset(kind for kind in OVERLAYS if options.get(f"record_{kind}")),
             )
+
+    @property
+    def calibration_context(self):
+        if self.stream.connected and self._vision_config and len(self._vision_config[2]) == 2:
+            return self.stream.connection_generation, self.rotation, self._vision_config
+        return None
 
     async def async_options_updated(self):
         await self._async_update_vision()
