@@ -27,7 +27,8 @@ func TestAnnexB(t *testing.T) {
 }
 
 func TestLocalOnly(t *testing.T) {
-	cfg := config{"192.168.1.10", "device", "0123456789abcdef", "uid", "password", "3.5"}
+	cfg := config{Host: "192.168.1.10", DeviceID: "device", LocalKey: "0123456789abcdef",
+		UID: "uid", Password: "password", Version: "3.5"}
 	v, err := cfg.versions()
 	if err != nil || len(v) != 1 || v[0] != tuyalan.V35 {
 		t.Fatal(v, err)
@@ -37,5 +38,19 @@ func TestLocalOnly(t *testing.T) {
 		if _, err := cfg.versions(); err == nil {
 			t.Fatal(host)
 		}
+	}
+}
+
+func TestAudioPacket(t *testing.T) {
+	var out bytes.Buffer
+	if err := writeAudio(&out, &tuyalan.AudioFrame{SampleRate: 8000, Channels: 1, Samples: []byte{1, 128}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAudio(&out, &tuyalan.AudioFrame{SampleRate: 8000, Channels: 1, Samples: []byte{1}}); err != nil {
+		t.Fatal(err)
+	}
+	want := []byte{0, 0, 31, 64, 0, 0, 0, 1, 0, 0, 0, 2, 1, 128}
+	if !bytes.Equal(out.Bytes(), want) {
+		t.Fatalf("got %x", out.Bytes())
 	}
 }

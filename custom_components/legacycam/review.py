@@ -27,7 +27,26 @@ def _similar(left, right):
     return _distance(left["signature"], right["signature"]) <= limit
 
 
-def matching_label(sample, examples):
+def _review_positive_match(sample, example):
+    """Allow a little detector-box drift and exposure change in the review queue."""
+    if any(abs(a - b) > 0.15 for a, b in zip(sample["box"], example["box"])):
+        return False
+    left, right = sample["signature"], example["signature"]
+    if _distance(left, right) > 0.18:
+        return False
+    for dx, dy in ((0, 0), (-1, 0), (1, 0), (0, -1), (0, 1)):
+        deltas = []
+        for y in range(1, 9):
+            start = (y * 10 + 1) * 3
+            shifted = start + (dy * 10 + dx) * 3
+            deltas.extend(a - b for a, b in zip(left[start:start + 24], right[shifted:shifted + 24]))
+        exposure = sum(deltas) / len(deltas)
+        if abs(exposure) <= 35 and sum(abs(delta - exposure) for delta in deltas) / len(deltas) <= 16:
+            return True
+    return False
+
+
+def matching_label(sample, examples, *, for_review=False):
     candidates = [
         item for item in examples if item["kind"] == sample["kind"] and _similar(sample, item)
     ]
@@ -36,6 +55,11 @@ def matching_label(sample, examples):
             _distance(sample["signature"], item["signature"]), item["label"] == "false",
         ))
         return nearest["label"]
+    if for_review and any(
+        item["kind"] == sample["kind"] and item["label"] == "true" and _review_positive_match(sample, item)
+        for item in examples
+    ):
+        return "true"
     return None
 
 
@@ -192,7 +216,7 @@ def review_page(root, examples, include_similar, page, size):
             continue
         for index, sample in enumerate(read_samples(clip)):
             label = direct.get((clip.name, index))
-            similar = None if label else matching_label(sample, examples)
+            similar = None if label else matching_label(sample, examples, for_review=True)
             if (label or similar) and not include_similar:
                 omitted += 1
                 continue

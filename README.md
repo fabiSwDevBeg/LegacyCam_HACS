@@ -40,7 +40,9 @@ Use **Motion Detection** to enable frame analysis on Home Assistant. Configure t
 
 To check compatibility offline, run `bash tests/check-tuya-local.sh /absolute/path/to/custom_components/tuya_local /absolute/path/to/tinytuya-1.22.0-py3-none-any.whl`. This runs the installed integration's setup flow in an isolated Home Assistant container with simulated Smart Life and camera responses.
 
-The package includes Linux amd64 and arm64 readers for H.264 cameras with Tuya protocol 3.3, 3.4 or 3.5. HEVC and audio are unsupported. When changing the reader, run `bash tuya-video/build.sh` with Go 1.26.2 or newer and commit the updated files in `custom_components/legacycam/bin/`. The reader receives credentials over a private pipe. It opens no HTTP server and writes video only to Home Assistant.
+The package includes Linux amd64 and arm64 readers for H.264 cameras with Tuya protocol 3.3, 3.4 or 3.5. LegacyCam can deliver live microphone audio when the camera sends supported PCM on the same LAN session. The card starts listening on demand. Camera privacy and Home Assistant camera read permissions apply to audio. The Tuya LAN reader provides receive audio only. The optional card talk button uses a camera entity with a working Home Assistant WebRTC audio backchannel.
+
+When changing the reader, run `bash tuya-video/build.sh` with Go 1.26.2 or newer and commit the updated files in `custom_components/legacycam/bin/`. The reader receives credentials over a private pipe and delivers video and audio to Home Assistant over local pipes.
 
 ## Video orientation and motion examples
 
@@ -56,7 +58,7 @@ Use the included examples for history cards and Companion App notifications. [Mo
 
 Open **LegacyCam Security** from the Home Assistant sidebar as an administrator and choose a camera. New recordings with face or person detection capture representative crops for review. Choose **Correct detection** or **False positive** on a crop. Similar reviewed examples from that camera leave the pending list. Use **Show reviewed and similar** to see them again, remove a label, correct it, or reset the camera’s feedback.
 
-A false label suppresses new detections with a similar appearance and position in that camera. Correct examples help group similar crops for review and keep accepted detections visible. Feedback uses local image similarity and applies only to candidates detected by the existing model. It does not learn identities or add detections missed by the model. Review crops expire with their recordings. Labeled examples persist as small image descriptors until you remove them or reset the camera’s feedback. Select **Play** on a Security card to open the corresponding clip in **Recordings**.
+A false label suppresses new detections with a similar appearance and position in that camera. For the pending queue, confirmed samples also group crops with small framing or exposure changes. **Show reviewed and similar** displays those crops and lets you label them individually. Feedback uses local image similarity and applies only to candidates detected by the existing model. Review crops expire with their recordings. Labeled examples persist as small image descriptors until you remove them or reset the camera’s feedback. Select **Play** on a Security card to open the corresponding clip in **Recordings**.
 
 In **Recordings**, choose **Mark a positive** next to a camera clip. Seek to the frame, select **Use current frame**, draw a box and choose **People** or **Faces**. Save the crop to add a correct example to that camera’s review history. This also works when the model missed the subject. It does not change the clip’s original counts or create live detections by itself.
 

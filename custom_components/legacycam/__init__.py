@@ -1,9 +1,11 @@
 """LegacyCam integration setup."""
 
+from homeassistant.components import websocket_api
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import HomeAssistant
 
+from .audio import async_subscribe_audio
 from .const import DOMAIN
 from .coordinator import LegacyCamCoordinator
 from .panel import async_setup_panel
@@ -14,6 +16,7 @@ PLATFORMS = [Platform.CAMERA, Platform.SWITCH, Platform.SENSOR, Platform.BINARY_
 
 async def async_setup(hass, config):
     hass.data.setdefault(DOMAIN, {})
+    websocket_api.async_register_command(hass, async_subscribe_audio)
     await async_setup_panel(hass)
     return True
 

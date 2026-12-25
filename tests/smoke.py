@@ -1,6 +1,7 @@
 """Smoke test using Home Assistant Core, FFmpeg and a simulated LegacyCam on localhost."""
 
 import asyncio
+from base64 import b64encode
 from importlib.metadata import version
 from io import BytesIO
 import os
@@ -134,11 +135,28 @@ async def check_tuya(hass, auth_headers):
     def entities(registry, key):
         return [night, privacy] if key == source.entry_id else original(registry, key)
 
-    # Simulate the LAN helper's stdout with a local H.264 encoder. No cloud login or live keys.
+    # Simulate both outputs of the LAN helper. No cloud login or live keys.
     helper = Path(hass.config.config_dir) / "fake-reader"
     helper.write_text(
-        '#!/bin/sh\nprintf "session\\n" >> "$0.sessions"\ncat >/dev/null\nexec ffmpeg -v error -re -f lavfi -i color=red:s=320x240:r=8 '
-        "-c:v libx264 -tune zerolatency -f h264 pipe:1\n"
+        '#!/usr/bin/env python3\n'
+        'import json, os, struct, sys, time\n'
+        'from pathlib import Path\n'
+        'with Path(__file__ + ".sessions").open("a") as log:\n'
+        '    log.write("session\\n")\n'
+        'fd = json.load(sys.stdin)["AudioFD"]\n'
+        'if os.fork() == 0:\n'
+        '    os.close(1)\n'
+        '    packet = struct.pack("!III", 8000, 1, 320) + b"\\x01\\x00" * 160\n'
+        '    try:\n'
+        '        while True:\n'
+        '            os.write(fd, packet)\n'
+        '            time.sleep(0.02)\n'
+        '    except BrokenPipeError:\n'
+        '        os._exit(0)\n'
+        'os.close(fd)\n'
+        'os.execlp("ffmpeg", "ffmpeg", "-v", "error", "-re", "-f", "lavfi", "-i",\n'
+        '          "color=red:s=320x240:r=8", "-c:v", "libx264", "-tune",\n'
+        '          "zerolatency", "-f", "h264", "pipe:1")\n'
     )
     helper.chmod(0o700)
     real_get_entry = hass.config_entries.async_get_entry
@@ -175,6 +193,21 @@ async def check_tuya(hass, auth_headers):
         key = entry.data["entity_key"]
         camera = er.async_get(hass).async_get_entity_id("camera", "legacycam", f"legacycam_{key}")
         assert hass.states.get(camera).attributes["night_vision_entity"] == night.entity_id
+        assert hass.states.get(camera).attributes["legacycam_audio"] is True
+        async with (
+            aiohttp.ClientSession() as client,
+            client.ws_connect("http://127.0.0.1:8123/api/websocket") as ws,
+        ):
+            assert (await ws.receive_json())["type"] == "auth_required"
+            await ws.send_json({"type": "auth", "access_token": auth_headers["Authorization"].split()[1]})
+            assert (await ws.receive_json())["type"] == "auth_ok"
+            assert not coordinator.stream.audio_listeners
+            await ws.send_json({"id": 1, "type": "legacycam/audio/subscribe", "entity_id": camera})
+            assert (await ws.receive_json())["success"]
+            message = await ws.receive_json(timeout=3)
+            assert message["event"] == {"rate": 8000, "channels": 1, "pcm": b64encode(b"\x01\x00" * 160).decode()}
+            assert len(coordinator.stream.audio_listeners) == 1
+        await wait_for(lambda: not coordinator.stream.audio_listeners)
         with Image.open(BytesIO(await coordinator.stream.async_get_frame())) as image:
             assert image.getpixel((0, 0))[0] > 230
         await coordinator.async_set_motion_detection_enabled(True)
@@ -204,7 +237,7 @@ async def check_tuya(hass, auth_headers):
     if not (Path(hass.config.config_dir) / "custom_components/tuya_local").exists():
         missing = await start_flow(hass, "tuya_local")
         assert missing.get("reason") == "missing_tuya_local", missing
-    print("Verified Tuya configuration, local H.264 decoding, privacy and night vision binding.")
+    print("Verified Tuya configuration, single-session LAN video and audio, privacy and night vision.")
 
 
 async def check_source(hass, auth, iphone):
@@ -455,7 +488,7 @@ async def check_source(hass, auth, iphone):
                     response.raise_for_status()
             await submit(person, "false")
             await submit(face, "true")
-            from custom_components.legacycam.review import ReviewFeedback, review_path
+            from custom_components.legacycam.review import ReviewFeedback, matching_label, review_path
 
             persisted = ReviewFeedback(hass, f"legacycam.{entry.entry_id}.vision_feedback")
             await persisted.async_load()
@@ -466,6 +499,13 @@ async def check_source(hass, auth, iphone):
             duplicate = duplicate.with_name("legacycam_" + duplicate.name)
             duplicate.touch()
             shutil.copyfile(review_path(original), review_path(duplicate))
+            confirmed = {"kind": "faces", "box": [0.1, 0.1, 0.4, 0.4],
+                         "signature": bytes(60 + (i * 13) % 80 for i in range(300)), "label": "true"}
+            brightened = {**confirmed, "signature": bytes(value + 25 for value in confirmed["signature"])}
+            assert matching_label(brightened, [confirmed]) is None
+            assert matching_label(brightened, [confirmed], for_review=True) == "true"
+            different_region = {**brightened, "box": [0.6, 0.6, 0.9, 0.9]}
+            assert matching_label(different_region, [confirmed], for_review=True) is None
             async with client.get(endpoint) as response:
                 response.raise_for_status()
                 assert not (await response.json())["cards"]
