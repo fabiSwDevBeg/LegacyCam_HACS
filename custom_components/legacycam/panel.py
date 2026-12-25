@@ -40,7 +40,7 @@ async def async_setup_panel(hass):
         webcomponent_name="legacycam-panel",
         sidebar_title="LegacyCam",
         sidebar_icon="mdi:cctv",
-        module_url=f"{module_url}?v=1.8.1",
+        module_url=f"{module_url}?v=1.8.2",
         require_admin=True,
     )
 
@@ -50,7 +50,7 @@ async def async_setup_panel(hass):
         webcomponent_name="legacycam-security-panel",
         sidebar_title="LegacyCam Security",
         sidebar_icon="mdi:shield-search",
-        module_url=f"{module_url}?v=1.8.1",
+        module_url=f"{module_url}?v=1.8.2",
         require_admin=True,
     )
 

@@ -14,7 +14,7 @@ from homeassistant.helpers.selector import (
     SelectSelectorMode, TextSelector, TextSelectorConfig, TextSelectorType,
 )
 
-from .notifications import EVENTS, INTERVAL, mobile_targets
+from .notifications import ENABLED, EVENTS, INTERVAL, mobile_targets
 from .const import (
     CONF_ACCESS_TOKEN,
     CONF_IP,
@@ -339,6 +339,7 @@ class LegacyCamOptionsFlow(config_entries.OptionsFlow):
                 **{vol.Required(f"record_{kind}", default=values.get(f"record_{kind}", False)): bool for kind in OVERLAYS},
             }), {"collapsed": True}),
             vol.Required("notifications", default=dict): section(vol.Schema({
+                vol.Required(ENABLED, default=values.get(ENABLED, True)): bool,
                 **{
                     vol.Required(f"notify_{event}_targets", default=values.get(f"notify_{event}_targets", [])):
                     SelectSelector(SelectSelectorConfig(

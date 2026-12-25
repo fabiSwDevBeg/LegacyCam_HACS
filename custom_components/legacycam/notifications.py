@@ -6,6 +6,7 @@ import time
 from homeassistant.exceptions import HomeAssistantError
 
 _LOGGER = logging.getLogger(__name__)
+ENABLED = "notify_enabled"
 INTERVAL = "notify_interval"
 EVENTS = ("motion", "people", "faces")
 
@@ -25,6 +26,7 @@ class CameraNotifications:
         if not data["online"]:
             return
         options = self.camera.entry.options
+        enabled = options.get(ENABLED, True)
         counts = {"motion": int(data["motion_detection"] and data["motion_detected"]), **data["detection_counts"]}
         now = time.monotonic()
         recipients = {}
@@ -33,7 +35,7 @@ class CameraNotifications:
             self.last[event] = count
             targets = options.get(f"notify_{event}_targets", ())
             earliest = self.last_sent.get(event, float("-inf")) + options.get(INTERVAL, 0)
-            if targets and count > previous and now >= earliest:
+            if enabled and targets and count > previous and now >= earliest:
                 self.last_sent[event] = now
                 for target in targets:
                     recipients.setdefault(target, {})[event] = count
@@ -49,6 +51,8 @@ class CameraNotifications:
             "faces": "Volti rilevati" if italian else "Faces detected",
         }
         for target, events in recipients.items():
+            if not self.camera.entry.options.get(ENABLED, True):
+                break
             message = " · ".join(labels[event] if event == "motion" else f"{labels[event]} ({count})"
                                  for event, count in events.items())
             data = {"title": self.camera.entry.title, "message": message}

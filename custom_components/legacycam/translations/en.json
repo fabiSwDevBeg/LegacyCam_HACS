@@ -207,6 +207,7 @@
           "notifications": {
             "name": "Notifications",
             "data": {
+              "notify_enabled": "Enable notifications",
               "notify_interval": "Cooldown per event type (seconds)",
               "notify_motion_targets": "Notify on motion",
               "notify_people_targets": "Notify on new people",
@@ -216,7 +217,8 @@
               "notify_interval": "0 disables the cooldown. People and face alerts fire when the count increases.",
               "notify_motion_targets": "Select Companion devices. Leave empty to turn off these alerts.",
               "notify_people_targets": "Select Companion devices. Leave empty to turn off these alerts.",
-              "notify_faces_targets": "Select Companion devices. Leave empty to turn off these alerts."
+              "notify_faces_targets": "Select Companion devices. Leave empty to turn off these alerts.",
+              "notify_enabled": "Pauses all alerts for this camera and keeps its recipients. Automations can use the LegacyCam Notifications switch."
             }
           }
         }

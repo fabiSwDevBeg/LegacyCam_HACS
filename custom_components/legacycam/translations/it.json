@@ -207,6 +207,7 @@
           "notifications": {
             "name": "Notifiche",
             "data": {
+              "notify_enabled": "Abilita notifiche",
               "notify_interval": "Pausa per tipo di avviso (secondi)",
               "notify_motion_targets": "Notifica movimento",
               "notify_people_targets": "Notifica nuove persone rilevate",
@@ -216,7 +217,8 @@
               "notify_interval": "0 disattiva la pausa. Persone e volti notificano quando il conteggio aumenta.",
               "notify_motion_targets": "Seleziona i dispositivi Companion. Lascia vuoto per disattivare questi avvisi.",
               "notify_people_targets": "Seleziona i dispositivi Companion. Lascia vuoto per disattivare questi avvisi.",
-              "notify_faces_targets": "Seleziona i dispositivi Companion. Lascia vuoto per disattivare questi avvisi."
+              "notify_faces_targets": "Seleziona i dispositivi Companion. Lascia vuoto per disattivare questi avvisi.",
+              "notify_enabled": "Mette in pausa tutti gli avvisi di questa telecamera, mantenendo i destinatari. Puoi usare anche lo switch LegacyCam Notifications in un’automazione."
             }
           }
         }

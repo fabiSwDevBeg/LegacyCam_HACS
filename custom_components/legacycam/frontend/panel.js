@@ -93,7 +93,24 @@ class LegacyCamPanel extends HTMLElement {
         this.$.reviewCamera.replaceChildren(...cameras.map(camera => new Option(camera.name, camera.id)));
         await this._loadReview(0);
       } else {
+        const link = new URLSearchParams(window.location.search);
+        const camera = link.get("camera");
+        const clip = link.get("clip");
+        const source = camera + "/camera";
+        const openClip = clip && cameras.some(item => item.id === camera);
+        if (openClip) {
+          this.$.camera.value = source;
+          const timestamp = link.get("start");
+          const date = new Date(Number(timestamp) * 1000);
+          if (timestamp && Number.isFinite(date.getTime())) {
+            this.$.from.value = localInput(date);
+            this.$.to.value = localInput(date);
+          }
+        }
         await this._search(0);
+        if (openClip && this.isConnected && this._request === id + 1 && this.$.camera.value === source) {
+          await this._play(source, clip);
+        }
       }
     } catch (error) {
       if (id === this._request) (this.securityOnly ? this.$.reviewStatus : this.$.message).textContent = this.t.error;
@@ -117,6 +134,8 @@ class LegacyCamPanel extends HTMLElement {
         button, select, input { color: inherit; background: var(--card-background-color); font: inherit;
           border: 1px solid var(--divider-color); border-radius: 6px; padding: 8px; }
         button { cursor: pointer; } button:disabled { opacity: .5; cursor: default; }
+        a.play-link { display: inline-block; padding: 8px; border: 1px solid var(--divider-color);
+          border-radius: 6px; color: inherit; text-decoration: none; }
         button.primary { background: var(--primary-color); color: var(--text-primary-color); }
         .row { padding: 8px 0; border-top: 1px solid var(--divider-color); }
         .row strong { margin-inline-end: auto; }
@@ -482,9 +501,11 @@ class LegacyCamPanel extends HTMLElement {
       button.addEventListener("click", () => this._saveReview({clip: item.clip, index: item.index, label}, actions));
       actions.append(button);
     }
-    const play = document.createElement("button");
+    const play = document.createElement("a");
+    play.className = "play-link";
     play.textContent = this.t.play;
-    play.addEventListener("click", () => this._play(camera + "/camera", item.clip));
+    const link = new URLSearchParams({ camera, clip: item.clip, start: item.start });
+    play.href = "/legacycam?" + link;
     actions.append(play);
     card.append(actions);
     return card;

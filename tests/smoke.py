@@ -402,11 +402,27 @@ async def check_source(hass, auth, iphone):
         await wait_for(lambda: len(vision_requests) > observed + 1)
         vision_response = {"faces": [], "people": []}
         await wait_for(lambda: hass.states.get(faces).state == hass.states.get(people).state == "0")
+        notification_switch = registry.async_get_entity_id("switch", "legacycam", f"legacycam_notify_enabled_{key}")
+        assert hass.states.get(notification_switch).state == "on"
+        await hass.services.async_call("switch", "turn_off", {"entity_id": notification_switch}, blocking=True)
+        assert hass.states.get(notification_switch).state == "off"
+        assert entry.options["notify_enabled"] is False
+        assert entry.options["notify_faces_targets"] == ["mobile_app_legacycam_test", "mobile_app_legacycam_faces"]
         vision_status = 503
         await wait_for(lambda: hass.states.get(faces).state == hass.states.get(people).state == "unavailable")
         vision_response = {"faces": [[0.1, 0.1, 0.5, 0.5]], "people": []}
         vision_status = 200
         await wait_for(lambda: hass.states.get(faces).state == "1" and hass.states.get(people).state == "0")
+        await hass.async_block_till_done()
+        assert len(face_only_notifications) == 1
+        await hass.services.async_call("switch", "turn_on", {"entity_id": notification_switch}, blocking=True)
+        assert hass.states.get(notification_switch).state == "on"
+        await hass.async_block_till_done()
+        assert len(face_only_notifications) == 1  # Resuming does not replay detections.
+        vision_response = {"faces": [], "people": []}
+        await wait_for(lambda: hass.states.get(faces).state == "0")
+        vision_response = {"faces": [[0.1, 0.1, 0.5, 0.5]], "people": []}
+        await wait_for(lambda: len(face_only_notifications) == 2)
         await coordinator.async_set_recording_enabled(False)
         endpoint = f"/api/legacycam/security/{entry.entry_id}"
         async with aiohttp.ClientSession(base_url="http://127.0.0.1:8123", headers=auth) as client:

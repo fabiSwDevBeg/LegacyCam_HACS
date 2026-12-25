@@ -11,6 +11,7 @@ from .const import (
     DOMAIN,
     OVERLAYS,
 )
+from .notifications import ENABLED
 from .util import device_info, entity_key
 
 
@@ -25,7 +26,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_e
     ]
     if not coordinator.source_camera:
         entities.append(LegacyCamFlashSwitch(coordinator, ip, name))
-    entities.extend(LegacyCamOverlaySwitch(coordinator, ip, name, kind) for kind in OVERLAYS)
+    entities.append(LegacyCamOptionSwitch(coordinator, ip, name, ENABLED, "Notifications", True))
+    entities.extend(
+        LegacyCamOptionSwitch(coordinator, ip, name, f"show_{kind}", f"Show {kind.title()}", False)
+        for kind in OVERLAYS
+    )
     async_add_entities(entities)
 
 
@@ -154,13 +159,14 @@ class LegacyCamRecordingSwitch(RestoreEntity, LegacyCamRuntimeSwitch):
         await self.coordinator.async_set_recording_enabled(False)
 
 
-class LegacyCamOverlaySwitch(LegacyCamRuntimeSwitch):
-    """Persist the display setting for all viewers of the camera."""
+class LegacyCamOptionSwitch(LegacyCamRuntimeSwitch):
+    """Expose a persisted camera option as a switch."""
 
-    def __init__(self, coordinator, ip, device_name, kind):
+    def __init__(self, coordinator, ip, device_name, option, name, default):
         super().__init__(coordinator, ip, device_name)
-        self._option = f"show_{kind}"
-        self._attr_name = f"LegacyCam Show {kind.title()}"
+        self._option = option
+        self._default = default
+        self._attr_name = f"LegacyCam {name}"
         self._attr_unique_id = f"legacycam_{self._option}_{ip}"
 
     @property
@@ -169,15 +175,15 @@ class LegacyCamOverlaySwitch(LegacyCamRuntimeSwitch):
 
     @property
     def is_on(self):
-        return self.coordinator.entry.options.get(self._option, False)
+        return self.coordinator.entry.options.get(self._option, self._default)
 
     async def async_turn_on(self):
-        self._set_overlay(True)
+        self._set_option(True)
 
     async def async_turn_off(self):
-        self._set_overlay(False)
+        self._set_option(False)
 
-    def _set_overlay(self, enabled):
+    def _set_option(self, enabled):
         entry = self.coordinator.entry
         self.hass.config_entries.async_update_entry(entry, options={**entry.options, self._option: enabled})
         self.async_write_ha_state()
