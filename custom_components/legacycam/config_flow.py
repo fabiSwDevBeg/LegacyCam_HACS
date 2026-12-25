@@ -334,11 +334,11 @@ class LegacyCamOptionsFlow(config_entries.OptionsFlow):
                 ): vol.All(vol.Coerce(int), vol.Range(min=1, max=87600)),
                 vol.Required(CONF_RECORDING_PATH, default=path): str,
             }), {"collapsed": True}),
-            vol.Required("overlays", default=dict): section(vol.Schema({
+            vol.Required("overlays"): section(vol.Schema({
                 **{vol.Required(f"show_{kind}", default=values.get(f"show_{kind}", False)): bool for kind in OVERLAYS},
                 **{vol.Required(f"record_{kind}", default=values.get(f"record_{kind}", False)): bool for kind in OVERLAYS},
             }), {"collapsed": True}),
-            vol.Required("notifications", default=dict): section(vol.Schema({
+            vol.Required("notifications"): section(vol.Schema({
                 vol.Required(ENABLED, default=values.get(ENABLED, True)): bool,
                 **{
                     vol.Required(f"notify_{event}_targets", default=values.get(f"notify_{event}_targets", [])):

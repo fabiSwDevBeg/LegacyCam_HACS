@@ -90,7 +90,14 @@ async def check_options_http(hass, auth, entry, *, try_invalid_url=False):
             flow = await response.json()
         assert flow["step_id"] == "init"
         sections = {field["name"]: field for field in flow["data_schema"]}
-        assert {"video", "motion", "recording", "overlays"} <= sections.keys()
+        assert {"video", "motion", "recording", "overlays", "notifications"} <= sections.keys()
+        for name in ("overlays", "notifications"):
+            group = sections[name]
+            assert group["type"] == "expandable"
+            assert "default" not in group, group  # An empty group default masks its fields.
+            for field in group["schema"]:
+                if field["name"] in entry.options:
+                    assert field["default"] == entry.options[field["name"]], field
         if try_invalid_url:
             options = {name: {} for name in sections}
             options["motion"]["detector_url"] = "rtsp://legacycam-detector/detect"
@@ -408,6 +415,7 @@ async def check_source(hass, auth, iphone):
         assert hass.states.get(notification_switch).state == "off"
         assert entry.options["notify_enabled"] is False
         assert entry.options["notify_faces_targets"] == ["mobile_app_legacycam_test", "mobile_app_legacycam_faces"]
+        await check_options_http(hass, auth, entry)
         vision_status = 503
         await wait_for(lambda: hass.states.get(faces).state == hass.states.get(people).state == "unavailable")
         vision_response = {"faces": [[0.1, 0.1, 0.5, 0.5]], "people": []}
