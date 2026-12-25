@@ -52,6 +52,12 @@ Under **Video overlays**, independently select what to show live and what to inc
 
 Use the included examples for history cards and Companion App notifications. [Motion templates](custom_components/legacycam/templates/README.md)
 
+## LegacyCam Security
+
+Open **LegacyCam Security** from the Home Assistant sidebar as an administrator and choose a camera. New recordings with face or person detection capture representative crops for review. Choose **Correct detection** or **False positive** on a crop. Similar reviewed examples from that camera leave the pending list. Use **Show reviewed and similar** to see them again, remove a label, correct it, or reset the camera’s feedback.
+
+A false label suppresses new detections with a similar appearance and position in that camera. Correct examples help group similar crops for review and keep accepted detections visible. Feedback uses local image similarity and applies only to candidates detected by the existing model. It does not learn identities or add detections missed by the model. Review crops expire with their recordings. Labeled examples persist as small image descriptors until you remove them or reset the camera’s feedback.
+
 ## Recordings
 
 - **Show ISO timestamp** adds a small UTC timestamp to the lower-right corner of live video, snapshots and new recordings. It is off by default and can be enabled in the camera's options.
@@ -60,7 +66,7 @@ Use the included examples for history cards and Companion App notifications. [Mo
 - **Recording segment length** defaults to 30 seconds. **Keep recordings for** defaults to two hours and applies to completed clips even when recording is disabled. Timeout and retention are independent.
 - Set **Apply resolution limit to** to **None**, **Recordings only**, **Live and dashboard only** or **Live and recordings**. Choose a **Maximum resolution** from 144p to 2160p. The original source frames still feed detection. LegacyCam preserves the aspect ratio and leaves sources below the limit at their original resolution. Existing recording limits carry over as **Recordings only**.
 - A change in the input frame dimensions closes the current MP4 and starts another with the new dimensions. Recording stays enabled and its timeout keeps running.
-- **Playback speed** can be **0.5x**, **1x** (default), **2x** or **3x** for new clips. Segment length, recording timeout and retention use real time. Clips with detected motion have a `_●` suffix and a red dot in the recordings panel, even with the timestamp disabled.
+- **Playback speed** can be **0.5x**, **1x** (default), **2x** or **3x** for new clips. Segment length, recording timeout and retention use real time. Clips with motion have a `_●` marker and a red dot in the recordings panel. Every new filename ends with the highest simultaneous counts observed in one frame for people and faces, such as `_2p1f.mp4`. People and face counts are shown beside the clip with their own icons. The two peaks can come from different frames.
 - **Recording directory** defaults to `legacycam/recordings` relative to the HA configuration directory. Each camera gets its own private subdirectory. You can configure a writable volume mounted in HA. The server needs FFmpeg with libx264. Recording errors appear on the recording switch.
 - In the HA sidebar, open **LegacyCam**, select a camera, set **From** and **To**, then choose **Find recordings**. The panel lists clips that overlap the selected interval and plays them inside HA. All times are shown in your browser's local time zone. The panel and playback endpoint are available to HA administrators.
 

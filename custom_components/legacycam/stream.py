@@ -30,6 +30,7 @@ class LegacyCamStreamHub:
         self.recording_overlays = frozenset()
         self.detections = {}
         self.detections_at = 0
+        self.detection_observers = set()
         self.status = {}
         self._task = None
         self._writer = None
@@ -228,11 +229,13 @@ class LegacyCamStreamHub:
             self._fan_out(self._recording_subscribers, recorded)
         self._fan_out(self._raw_subscribers, frame)
 
-    def set_detections(self, detections, captured=0):
+    def set_detections(self, detections, captured=0, samples=()):
         """Notify subscribers only when the detector counts or availability change."""
         previous_counts = self.detection_counts()
         self.detections = detections
         self.detections_at = captured
+        for observer in self.detection_observers:
+            observer(detections, samples, captured)
         if self._state_callback and previous_counts != self.detection_counts():
             self._state_callback()
 

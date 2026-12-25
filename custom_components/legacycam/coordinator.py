@@ -55,6 +55,7 @@ from .stream import LegacyCamStreamHub
 from .tuya_video import TuyaStreamHub
 from .util import configured_ip, configured_token
 from .vision import detect_objects
+from .review import ReviewFeedback
 
 _LOGGER = logging.getLogger(__name__)
 _FLASH_EXPOSURE_SETTLE_SECONDS = 2
@@ -79,6 +80,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
         self.stream.set_state_callback(self._publish_runtime_state)
 
         key = f"{DOMAIN}.{entry.entry_id}"
+        self.review = ReviewFeedback(hass, f"{key}.vision_feedback")
         self._motion_store = Store(hass, 1, f"{key}.motion")
         self._recording_store = Store(hass, 1, f"{key}.recording")
         self._connectivity_store = Store(hass, 1, f"{key}.connectivity")
@@ -147,6 +149,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
             await self._async_apply_deadline()
 
     async def async_start(self):
+        await self.review.async_load()
         await self._async_update_vision()
         await self.stream.async_start()
         if not self.motion_detection_allowed and self.motion_detection_enabled:
@@ -185,7 +188,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
                 self._vision_config = config
                 if kinds:
                     self._vision_task = self._background_task(
-                        detect_objects(self.stream, config[0], kinds), "vision"
+                        detect_objects(self.stream, config[0], kinds, self.review), "vision"
                     )
             self.stream.set_overlays(
                 frozenset(kind for kind in OVERLAYS if options.get(f"show_{kind}")),
@@ -309,6 +312,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
                         self._active_segment_seconds, self._recording_started,
                         max_resolution=self._active_resolution, speed=self._active_speed,
                         motion_state=self._recording_motion_state, first_frame=first_frame,
+                        detection_observers=self.stream.detection_observers,
                     )
                 except Exception as err:
                     first_frame = None

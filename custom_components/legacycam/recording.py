@@ -12,7 +12,9 @@ from uuid import uuid4
 
 from PIL import Image
 
-CLIP_NAME = re.compile(r"legacycam_(\d{8}_\d{6})(?:_[0-9a-f]{12})?(?P<motion>_●)?\.mp4")
+from .review import ClipDetections, review_path
+
+CLIP_NAME = re.compile(r"legacycam_(\d{8}_\d{6})(?:_[0-9a-f]{12})?(?P<motion>_●)?(?:_(?P<people>\d{1,2})p(?P<faces>\d{1,2})f)?\.mp4")
 
 
 def recording_root(config_dir, configured):
@@ -52,6 +54,8 @@ def list_clips(root, start, end, legacy=False):
                 "end": end_time,
                 "size": stat.st_size,
                 "motion": bool(match["motion"]),
+                "people": int(match["people"] or 0),
+                "faces": int(match["faces"] or 0),
             })
     return sorted(clips, key=lambda clip: (clip["start"], clip["name"]), reverse=True)
 
@@ -62,6 +66,13 @@ def prune_clips(root, retention_hours):
         if CLIP_NAME.fullmatch(path.name) and not path.is_symlink():
             with contextlib.suppress(FileNotFoundError):
                 if path.stat().st_mtime < cutoff:
+                    path.unlink()
+                    review_path(path).unlink(missing_ok=True)
+    for path in root.glob("legacycam_*.review.json*"):
+        filename = path.name.split(".review.json")[0] + ".mp4"
+        if CLIP_NAME.fullmatch(filename) and not (root / filename).is_file():
+            with contextlib.suppress(FileNotFoundError):
+                if path.stat().st_mtime < time.time() - 300:
                     path.unlink()
     for path in root.glob("legacycam_*.mp4.part"):
         if CLIP_NAME.fullmatch(path.name.removesuffix(".part")) and not path.is_symlink():
@@ -105,7 +116,7 @@ def _frame_size(frame):
 
 async def record_stream(
     hass, frames, root, ffmpeg, segment_seconds, started, *,
-    max_resolution=None, speed="1x", motion_state=lambda: (False, 0), first_frame=None,
+    max_resolution=None, speed="1x", motion_state=lambda: (False, 0), first_frame=None, detection_observers=None,
 ):
     """Write one clip and return the first frame of the next clip at a size change."""
     frame = first_frame
@@ -138,6 +149,8 @@ async def record_stream(
     ))
     process = None
     sent = False
+    detections = ClipDetections()
+    observer = detections.observe
     try:
         process = await asyncio.shield(spawn)
         started()
@@ -150,6 +163,9 @@ async def record_stream(
                     break
                 next_frame_at = now + 0.19
                 process.stdin.write(frame)
+                if not sent and detection_observers is not None:
+                    detections.started_at = now
+                    detection_observers.add(observer)
                 sent = True
                 await asyncio.wait_for(process.stdin.drain(), timeout=10)
             try:
@@ -160,6 +176,8 @@ async def record_stream(
             if time.monotonic() >= deadline:
                 break
     finally:
+        if detection_observers is not None:
+            detection_observers.discard(observer)
         motion = motion or motion_state()[1] != initial_motion_sequence
         if process is None:
             with contextlib.suppress(OSError):
@@ -168,7 +186,9 @@ async def record_stream(
             await _stop_process(process)
             if sent and process.returncode == 0:
                 marker = "_●" if motion else ""
-                await hass.async_add_executor_job(partial.replace, root / f"{stem}{marker}.mp4")
+                clip = root / f"{stem}{marker}{detections.suffix}.mp4"
+                await hass.async_add_executor_job(partial.replace, clip)
+                await hass.async_add_executor_job(detections.write, clip)
             else:
                 await hass.async_add_executor_job(partial.unlink, True)
 

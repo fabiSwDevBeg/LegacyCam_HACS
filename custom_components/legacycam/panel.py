@@ -14,6 +14,7 @@ from homeassistant.helpers import entity_registry as er
 
 from .const import DOMAIN, ROTATIONS
 from .recording import CLIP_NAME, clip_path, list_clips
+from .review import read_samples, review_page
 from .util import entity_key
 
 _API = "/api/legacycam"
@@ -29,13 +30,24 @@ async def async_setup_panel(hass):
     hass.http.register_view(RecordingsView(hass))
     hass.http.register_view(ClipView(hass))
     hass.http.register_view(RotationPreviewView(hass))
+    hass.http.register_view(SecurityView(hass))
     await async_register_panel(
         hass,
         frontend_url_path="legacycam",
         webcomponent_name="legacycam-panel",
         sidebar_title="LegacyCam",
         sidebar_icon="mdi:cctv",
-        module_url=f"{module_url}?v=1.5.0",
+        module_url=f"{module_url}?v=1.8.0",
+        require_admin=True,
+    )
+
+    await async_register_panel(
+        hass,
+        frontend_url_path="legacycam-security",
+        webcomponent_name="legacycam-security-panel",
+        sidebar_title="LegacyCam Security",
+        sidebar_icon="mdi:shield-search",
+        module_url=f"{module_url}?v=1.8.0",
         require_admin=True,
     )
 
@@ -161,3 +173,60 @@ class ClipView(LegacyCamView):
         return web.FileResponse(clip, headers={"Cache-Control": "private, no-store", "Content-Type": "video/mp4"})
 
     head = get
+
+
+class SecurityView(LegacyCamView):
+    url = f"{_API}/security/{{entry_id}}"
+    name = "api:legacycam:security"
+
+    async def get(self, request, entry_id):
+        self.require_admin(request)
+        camera = self.camera(entry_id)
+        try:
+            page = int(request.query.get("page", 0))
+            if page < 0:
+                raise ValueError
+        except ValueError:
+            raise web.HTTPBadRequest(text="Invalid review page") from None
+        cards, more, omitted = await self.hass.async_add_executor_job(
+            review_page, camera.recording_path, camera.review.examples,
+            request.query.get("reviewed") == "1", page, 18,
+        )
+        return self.json(
+            {"cards": cards, "has_next": more, "hidden": omitted, "examples": len(camera.review.examples)},
+            headers={"Cache-Control": "private, no-store"},
+        )
+
+    async def post(self, request, entry_id):
+        self.require_admin(request)
+        camera = self.camera(entry_id)
+        try:
+            payload = await request.json()
+            if not isinstance(payload, dict):
+                raise ValueError
+            if payload.get("reset") is True:
+                await camera.review.async_clear()
+                return self.json({"ok": True})
+            filename = payload["clip"]
+            index = payload["index"]
+            label = payload["label"]
+            if not isinstance(filename, str) or type(index) is not int or index < 0:
+                raise ValueError
+            if label not in (None, "true", "false"):
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            raise web.HTTPBadRequest(text="Invalid review") from None
+
+        def load_sample():
+            clip = clip_path(camera.recording_path, filename)
+            if clip is not None:
+                samples = read_samples(clip)
+                if index < len(samples):
+                    return samples[index]
+            return None
+
+        sample = await self.hass.async_add_executor_job(load_sample)
+        if sample is None:
+            raise web.HTTPNotFound()
+        await camera.review.async_label(filename, index, sample, label)
+        return self.json({"ok": True})

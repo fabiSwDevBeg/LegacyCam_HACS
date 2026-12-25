@@ -9,6 +9,12 @@ const labels = {
     preview: "Rotation preview", motion: "Contains motion",
     previewError: "Preview unavailable. Check that the camera is online.",
     previewHelp: "Try a clockwise angle. Save it under Video in the camera settings.",
+    people: "People", faces: "Faces", review: "Review detections",
+    confirmed: "Correct detection", rejected: "False positive", undo: "Remove feedback",
+    showReviewed: "Show reviewed and similar", clearFeedback: "Reset camera feedback",
+    resetPrompt: "Remove the saved examples for this camera?",
+    noReview: "No detections to review in the available recordings.",
+    reviewError: "Could not load or save detection feedback.",
     previous: "Previous", next: "Next", play: "Play", close: "Close player",
   },
   it: {
@@ -21,6 +27,12 @@ const labels = {
     preview: "Anteprima rotazione", motion: "Contiene movimento",
     previewError: "Anteprima non disponibile. Verifica che la telecamera sia online.",
     previewHelp: "Prova un angolo in senso orario. Salvalo nella sezione Video della telecamera.",
+    people: "Persone", faces: "Volti", review: "Rivedi i rilevamenti",
+    confirmed: "Rilevamento corretto", rejected: "Falso positivo", undo: "Rimuovi giudizio",
+    showReviewed: "Mostra già valutati e simili", clearFeedback: "Azzera riscontri della telecamera",
+    resetPrompt: "Rimuovere tutti gli esempi salvati per questa telecamera?",
+    noReview: "Nessun rilevamento da rivedere nelle registrazioni disponibili.",
+    reviewError: "Impossibile caricare o salvare i giudizi sui rilevamenti.",
     previous: "Precedente", next: "Avanti", play: "Riproduci", close: "Chiudi video",
   },
 };
@@ -36,6 +48,7 @@ class LegacyCamPanel extends HTMLElement {
     this._cameras = [];
     this._request = 0;
     this._page = 0;
+    this._reviewRequest = 0;
   }
 
   connectedCallback() {
@@ -44,6 +57,7 @@ class LegacyCamPanel extends HTMLElement {
 
   disconnectedCallback() {
     this._request++;
+    this._reviewRequest++;
     this._closeVideo();
     this._closePreview();
   }
@@ -69,9 +83,14 @@ class LegacyCamPanel extends HTMLElement {
       }
       this._cameraList();
       this.$.search.disabled = !cameras.length;
-      await this._search(0);
+      if (this.securityOnly) {
+        this.$.reviewCamera.replaceChildren(...cameras.map(camera => new Option(camera.name, camera.id)));
+        await this._loadReview(0);
+      } else {
+        await this._search(0);
+      }
     } catch (error) {
-      if (id === this._request) this.$.message.textContent = this.t.error;
+      if (id === this._request) (this.securityOnly ? this.$.reviewStatus : this.$.message).textContent = this.t.error;
     }
   }
 
@@ -98,14 +117,22 @@ class LegacyCamPanel extends HTMLElement {
         small, time { color: var(--secondary-text-color); }
         .dot { width: 9px; height: 9px; border-radius: 50%; display: inline-block;
           background: var(--error-color, #db4437); margin-inline-end: 6px; }
+        .badges { display: inline-flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+        .badge { display: inline-flex; gap: 4px; align-items: center; }
+        .badge ha-icon { --mdc-icon-size: 19px; }
+        #reviewCards { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; }
+        .review-card { display: grid; align-content: start; gap: 8px; border: 1px solid var(--divider-color);
+          border-radius: 8px; padding: 10px; min-width: 0; }
+        .review-card img { width: 100%; height: 168px; object-fit: contain; background: var(--secondary-background-color); }
+        .review-checkbox { display: inline-flex; align-items: center; gap: 6px; }
         .dot.online { background: var(--success-color, #43a047); }
         #previewImage { display: block; max-width: 100%; max-height: 55vh; margin-top: 12px; }
         video { width: 100%; max-height: 65vh; margin-top: 12px; }
         [hidden] { display: none; }
       </style>
-      <header><ha-menu-button></ha-menu-button>LegacyCam</header>
+      <header><ha-menu-button></ha-menu-button>${this.securityOnly ? "LegacyCam Security" : "LegacyCam"}</header>
       <main>
-        <ha-card>
+        <ha-card ${this.securityOnly ? "hidden" : ""}>
           <a href="/config/integrations/integration/legacycam">${this.t.settings}</a>
           <p id="cameraEmpty" hidden>${this.t.noCameras}</p>
           <div id="cameras"></div>
@@ -121,7 +148,7 @@ class LegacyCamPanel extends HTMLElement {
             <img id="previewImage" alt="${this.t.preview}" hidden>
           </div>
         </ha-card>
-        <ha-card>
+        <ha-card ${this.securityOnly ? "hidden" : ""}>
           <h2>${this.t.recordings}</h2>
           <form id="filters">
             <label>${this.t.camera}<select id="camera"></select></label>
@@ -130,15 +157,29 @@ class LegacyCamPanel extends HTMLElement {
             <button type="submit" class="primary" id="search">${this.t.search}</button>
           </form>
           <p id="message" role="status"></p>
-          <div id="player" hidden>
-            <button type="button" id="close">${this.t.close}</button>
-            <video id="video" controls playsinline preload="metadata"></video>
-          </div>
           <div id="clips"></div>
           <nav id="pages" hidden>
             <button type="button" id="prev">${this.t.previous}</button>
             <button type="button" id="next">${this.t.next}</button>
           </nav>
+        </ha-card>
+        <ha-card ${this.securityOnly ? "" : "hidden"}>
+          <h2>${this.t.review}</h2>
+          <nav>
+            <label>${this.t.camera}<select id="reviewCamera"></select></label>
+            <label class="review-checkbox"><input type="checkbox" id="showReviewed">${this.t.showReviewed}</label>
+            <button type="button" id="resetReview" disabled>${this.t.clearFeedback}</button>
+          </nav>
+          <p id="reviewStatus" role="status"></p>
+          <div id="reviewCards"></div>
+          <nav id="reviewPages" hidden>
+            <button type="button" id="reviewPrev">${this.t.previous}</button>
+            <button type="button" id="reviewNext">${this.t.next}</button>
+          </nav>
+        </ha-card>
+        <ha-card id="player" hidden>
+          <button type="button" id="close">${this.t.close}</button>
+          <video id="video" controls playsinline preload="metadata"></video>
         </ha-card>
       </main>`;
     this.$ = Object.fromEntries([...this.shadowRoot.querySelectorAll("[id]")].map((el) => [el.id, el]));
@@ -155,6 +196,17 @@ class LegacyCamPanel extends HTMLElement {
     this.$.prev.addEventListener("click", () => this._search(this._page - 1));
     this.$.next.addEventListener("click", () => this._search(this._page + 1));
     this.$.previewAngle.addEventListener("change", () => this._preview(this._previewCamera));
+    this.$.reviewCamera.addEventListener("change", () => {
+      this._request++;
+      this._closeVideo();
+      this._loadReview(0);
+    });
+    this.$.showReviewed.addEventListener("change", () => this._loadReview(0));
+    this.$.reviewPrev.addEventListener("click", () => this._loadReview(this._reviewPage - 1));
+    this.$.reviewNext.addEventListener("click", () => this._loadReview(this._reviewPage + 1));
+    this.$.resetReview.addEventListener("click", () => {
+      if (window.confirm(this.t.resetPrompt)) this._saveReview({ reset: true });
+    });
     this.$.close.addEventListener("click", () => this._closeVideo());
   }
 
@@ -284,22 +336,114 @@ class LegacyCamPanel extends HTMLElement {
         row.className = "row";
         const title = document.createElement("strong");
         title.textContent = format.formatRange(new Date(clip.start * 1000), new Date(clip.end * 1000));
+        const badges = document.createElement("span");
+        badges.className = "badges";
         if (clip.motion) {
           const dot = document.createElement("span");
           dot.className = "dot";
           dot.title = this.t.motion;
           dot.setAttribute("role", "img");
           dot.setAttribute("aria-label", this.t.motion);
-          title.prepend(dot);
+          badges.append(dot);
+        }
+        for (const [kind, icon] of [["people", "mdi:account"], ["faces", "mdi:face-recognition"]]) {
+          if (clip[kind] > 0) badges.append(this._badge(kind, icon, clip[kind]));
         }
         const play = document.createElement("button");
         play.textContent = this.t.play;
         play.addEventListener("click", () => this._play(source, clip.name));
-        row.append(title, play);
+        row.append(title, badges, play);
         this.$.clips.append(row);
       }
     } catch (error) {
       if (id === this._request) this.$.message.textContent = this.t.error;
+    }
+  }
+
+  _badge(kind, icon, count) {
+    const badge = document.createElement("span");
+    badge.className = "badge";
+    if (count !== undefined) badge.setAttribute("aria-label", this.t[kind] + " " + count);
+    const symbol = document.createElement("ha-icon");
+    symbol.icon = icon;
+    symbol.setAttribute("aria-hidden", "true");
+    badge.append(symbol, count === undefined ? this.t[kind] : String(count));
+    return badge;
+  }
+
+  async _loadReview(page) {
+    const id = ++this._reviewRequest;
+    const camera = this.$.reviewCamera.value;
+    this.$.reviewCards.replaceChildren();
+    this.$.reviewPages.hidden = true;
+    this.$.resetReview.disabled = true;
+    if (!camera) {
+      this.$.reviewStatus.textContent = this.t.noCameras;
+      return;
+    }
+    this.$.reviewStatus.textContent = this.t.loading;
+    try {
+      const query = new URLSearchParams({ page, reviewed: this.$.showReviewed.checked ? 1 : 0 });
+      const result = await this._hass.callApi("GET", "legacycam/security/" + encodeURIComponent(camera) + "?" + query);
+      if (id !== this._reviewRequest) return;
+      this._reviewPage = page;
+      this.$.resetReview.disabled = !result.examples;
+      this.$.reviewPages.hidden = page === 0 && !result.has_next;
+      this.$.reviewPrev.disabled = page === 0;
+      this.$.reviewNext.disabled = !result.has_next;
+      this.$.reviewStatus.textContent = result.cards.length ? "" : this.t.noReview;
+      for (const item of result.cards) this.$.reviewCards.append(this._reviewCard(camera, item));
+    } catch (error) {
+      if (id === this._reviewRequest) this.$.reviewStatus.textContent = this.t.reviewError;
+    }
+  }
+
+  _reviewCard(camera, item) {
+    const card = document.createElement("article");
+    card.className = "review-card";
+    const image = document.createElement("img");
+    image.src = "data:image/jpeg;base64," + item.image;
+    image.alt = this.t[item.kind];
+    image.loading = "lazy";
+    const recorded = document.createElement("time");
+    const date = new Date(item.start * 1000);
+    recorded.dateTime = date.toISOString();
+    recorded.textContent = new Intl.DateTimeFormat(
+      this._hass.language, { dateStyle: "medium", timeStyle: "short" },
+    ).format(date);
+    card.append(this._badge(item.kind, item.kind === "faces" ? "mdi:face-recognition" : "mdi:account"), recorded, image);
+    if (item.label || item.similar) {
+      const status = document.createElement("small");
+      const label = (item.label || item.similar) === "true" ? this.t.confirmed : this.t.rejected;
+      status.textContent = item.similar ? (this._hass.language.startsWith("it") ? "Simile · " : "Similar · ") + label : label;
+      card.append(status);
+    }
+    const actions = document.createElement("nav");
+    for (const [label, caption] of [["true", this.t.confirmed], ["false", this.t.rejected], [null, this.t.undo]]) {
+      if (label === null && !item.label) continue;
+      const button = document.createElement("button");
+      button.textContent = caption;
+      button.addEventListener("click", () => this._saveReview({clip: item.clip, index: item.index, label}, actions));
+      actions.append(button);
+    }
+    const play = document.createElement("button");
+    play.textContent = this.t.play;
+    play.addEventListener("click", () => this._play(camera + "/camera", item.clip));
+    actions.append(play);
+    card.append(actions);
+    return card;
+  }
+
+  async _saveReview(payload, actions) {
+    const camera = this.$.reviewCamera.value;
+    const buttons = actions ? [...actions.querySelectorAll("button")] : [this.$.resetReview];
+    buttons.forEach(button => { button.disabled = true; });
+    try {
+      await this._hass.callApi("POST", "legacycam/security/" + encodeURIComponent(camera), payload);
+      if (camera === this.$.reviewCamera.value) await this._loadReview(0);
+    } catch (error) {
+      if (camera === this.$.reviewCamera.value) this.$.reviewStatus.textContent = this.t.reviewError;
+      buttons.forEach(button => { button.disabled = false; });
     }
   }
 
@@ -310,12 +454,13 @@ class LegacyCamPanel extends HTMLElement {
         "GET", `legacycam/recordings/${source}?clip=${encodeURIComponent(name)}`
       );
       if (id !== this._request) return;
-      this.$.message.textContent = "";
+      message.textContent = "";
       this.$.player.hidden = false;
       this.$.video.src = url;
+      this.$.player.scrollIntoView({ block: "nearest" });
       this.$.video.play().catch(() => {});
     } catch (error) {
-      if (id === this._request) this.$.message.textContent = this.t.error;
+      if (id === this._request) message.textContent = this.t.error;
     }
   }
 
@@ -328,3 +473,13 @@ class LegacyCamPanel extends HTMLElement {
 }
 
 customElements.define("legacycam-panel", LegacyCamPanel);
+
+
+class LegacyCamSecurityPanel extends LegacyCamPanel {
+  constructor() {
+    super();
+    this.securityOnly = true;
+  }
+}
+
+customElements.define("legacycam-security-panel", LegacyCamSecurityPanel);

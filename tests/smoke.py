@@ -264,7 +264,7 @@ async def check_source(hass, auth, iphone):
             assert coordinator._recording_started_at == started
             await wait_for(lambda: coordinator._recording_task not in (None, recording_task))
             original, = coordinator.recording_path.glob("*.mp4")
-            assert original.name.endswith("_●.mp4")
+            assert original.name.endswith("_●_0p0f.mp4")
             endpoint = f"/api/legacycam/recordings/{entry.entry_id}/camera"
             async with client.get(endpoint, params={"start": time.time() - 60, "end": time.time()}) as response:
                 response.raise_for_status()
@@ -378,6 +378,9 @@ async def check_source(hass, auth, iphone):
         faces = registry.async_get_entity_id("sensor", "legacycam", f"legacycam_faces_found_{key}")
         people = registry.async_get_entity_id("sensor", "legacycam", f"legacycam_people_found_{key}")
         assert hass.states.get(faces).state == hass.states.get(people).state == "1"
+        # Observe a detector update with the recorder actively accepting frames.
+        observed = len(vision_requests)
+        await wait_for(lambda: len(vision_requests) > observed + 1)
         vision_response = {"faces": [], "people": []}
         await wait_for(lambda: hass.states.get(faces).state == hass.states.get(people).state == "0")
         vision_status = 503
@@ -385,6 +388,55 @@ async def check_source(hass, auth, iphone):
         vision_response = {"faces": [[0.1, 0.1, 0.5, 0.5]], "people": []}
         vision_status = 200
         await wait_for(lambda: hass.states.get(faces).state == "1" and hass.states.get(people).state == "0")
+        await coordinator.async_set_recording_enabled(False)
+        endpoint = f"/api/legacycam/security/{entry.entry_id}"
+        async with aiohttp.ClientSession(base_url="http://127.0.0.1:8123", headers=auth) as client:
+            async with client.get(endpoint) as response:
+                response.raise_for_status()
+                result = await response.json()
+            cards = {card["kind"]: card for card in result["cards"]}
+            assert cards.keys() == {"people", "faces"}
+            person = cards["people"]
+            face = cards["faces"]
+            assert person["clip"].endswith("_1p1f.mp4")
+            assert face["image"] and person["image"]
+            clips_url = f"/api/legacycam/recordings/{entry.entry_id}/camera"
+            async with client.get(clips_url, params={"start": time.time() - 180, "end": time.time()}) as response:
+                response.raise_for_status()
+                annotated = next(clip for clip in (await response.json())["clips"] if clip["name"] == person["clip"])
+                assert annotated["people"] == annotated["faces"] == 1
+            async def submit(card, label):
+                async with client.post(endpoint, json={
+                    "clip": card["clip"], "index": card["index"], "label": label,
+                }) as response:
+                    response.raise_for_status()
+            await submit(person, "false")
+            await submit(face, "true")
+            from custom_components.legacycam.review import ReviewFeedback, review_path
+
+            persisted = ReviewFeedback(hass, f"legacycam.{entry.entry_id}.vision_feedback")
+            await persisted.async_load()
+            assert {example["label"] for example in persisted.examples} == {"true", "false"}
+            # Model another clip with the same view to check both similarity labels.
+            original = coordinator.recording_path / person["clip"]
+            duplicate = original.with_name("20260101_010101_aaaaaaaaaaaa_1p1f.mp4")
+            duplicate = duplicate.with_name("legacycam_" + duplicate.name)
+            duplicate.touch()
+            shutil.copyfile(review_path(original), review_path(duplicate))
+            async with client.get(endpoint) as response:
+                response.raise_for_status()
+                assert not (await response.json())["cards"]
+            async with client.get(endpoint, params={"reviewed": "1"}) as response:
+                response.raise_for_status()
+                shown = (await response.json())["cards"]
+                assert {item["similar"] for item in shown if item["clip"] == duplicate.name} == {"true", "false"}
+            vision_response = {"faces": [[0.1, 0.1, 0.5, 0.5]], "people": [[0.5, 0.3, 0.8, 0.8]]}
+            request_count = len(vision_requests)
+            await wait_for(lambda: len(vision_requests) > request_count + 1)
+            assert hass.states.get(faces).state == "1"
+            assert hass.states.get(people).state == "0"
+            await submit(person, None)
+            await wait_for(lambda: hass.states.get(people).state == "1")
         options = await hass.config_entries.options.async_init(entry.entry_id)
         await configure_options(hass, options, {"detect_faces": False, "detect_people": False})
         await wait_for(lambda: hass.states.get(faces).state == hass.states.get(people).state == "unavailable")
@@ -396,7 +448,7 @@ async def check_source(hass, auth, iphone):
         server.close_clients()
         await server.wait_closed()
         await detector.cleanup()
-    print("Verified one HA source connection with two viewers, recording, motion and vision overlays.")
+    print("Verified one HA source, recording counts and crop review, feedback filtering and undo.")
 
 
 async def main():

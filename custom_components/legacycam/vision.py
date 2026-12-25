@@ -6,10 +6,12 @@ import time
 
 from aiohttp import ClientSession, ClientTimeout, TCPConnector, ThreadedResolver
 
+from .review import analyze_detections
+
 _LOGGER = logging.getLogger(__name__)
 
 
-async def detect_objects(stream, url, kinds):
+async def detect_objects(stream, url, kinds, review):
     """Sample the hub at 1 Hz with one request in flight."""
     queue = stream.subscribe(raw=True)
     failed = False
@@ -28,6 +30,7 @@ async def detect_objects(stream, url, kinds):
                 captured = time.monotonic()
                 rotation = stream.rotation
                 generation = stream.connection_generation
+                samples = ()
                 try:
                     async with session.post(
                         url, data=frame, headers={"Content-Type": "image/jpeg"},
@@ -38,6 +41,11 @@ async def detect_objects(stream, url, kinds):
                         if response.status != 200:
                             raise ValueError("Unexpected detector response")
                         detections = _boxes(await response.json(), kinds)
+                    if review.examples or stream.detection_observers:
+                        detections, samples = await stream.hass.async_add_executor_job(
+                            analyze_detections, frame, rotation, detections, review.examples,
+                            bool(stream.detection_observers),
+                        )
                 except Exception:
                     detections = {}
                     if not failed:
@@ -46,7 +54,7 @@ async def detect_objects(stream, url, kinds):
                 else:
                     failed = False
                 if stream.connected and rotation == stream.rotation and generation == stream.connection_generation:
-                    stream.set_detections(detections, captured)
+                    stream.set_detections(detections, captured, samples)
                 await asyncio.sleep(max(0, 1 - (time.monotonic() - captured)))
     finally:
         stream.set_detections({})
