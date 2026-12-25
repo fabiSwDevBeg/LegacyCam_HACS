@@ -109,6 +109,41 @@ async def check_options_http(hass, auth, entry, *, try_invalid_url=False):
         hass.config_entries.options.async_abort(flow["flow_id"])
 
 
+async def check_ios_microphone(camera, camera_entity, auth, hass):
+    async with aiohttp.ClientSession() as client, client.ws_connect("http://127.0.0.1:8123/api/websocket") as ws:
+        assert (await ws.receive_json(timeout=3))["type"] == "auth_required"
+        await ws.send_json({"type": "auth", "access_token": auth["Authorization"].split()[1]})
+        assert (await ws.receive_json(timeout=3))["type"] == "auth_ok"
+        subscribe = {"type": "legacycam/audio/subscribe", "entity_id": camera_entity}
+        await ws.send_json({"id": 1, **subscribe})
+        assert (await ws.receive_json(timeout=3))["error"]["code"] == "unavailable"
+        camera.microphone = True
+        await wait_for(lambda: hass.states.get(camera_entity).attributes["legacycam_audio"])
+        await ws.send_json({"id": 2, **subscribe})
+        assert (await ws.receive_json(timeout=3))["success"]
+        event = await ws.receive_json(timeout=3)
+        assert event["event"] == {"rate": 8000, "channels": 1, "pcm": b64encode(b"\x01\x00" * 160).decode()}
+
+        # A second card and the video clients all receive media from the same phone socket.
+        await ws.send_json({"id": 3, **subscribe})
+        async with asyncio.timeout(3):
+            while True:
+                event = await ws.receive_json()
+                if event["id"] == 3 and event["type"] == "event":
+                    assert event["event"]["rate"] == 8000
+                    break
+        assert camera.requests.count(b"/stream") == 1
+        assert camera.max_streams == 1
+        camera.microphone = False
+        async with asyncio.timeout(3):
+            while True:
+                event = await ws.receive_json()
+                if event.get("event") == {"closed": True}:
+                    break
+        await wait_for(lambda: not hass.states.get(camera_entity).attributes["legacycam_audio"])
+        assert camera.requests.count(b"/stream") == 1
+
+
 async def check_tuya(hass, auth_headers):
     from custom_components.legacycam import config_flow, tuya_video
 
@@ -612,6 +647,7 @@ async def main():
                         viewer.raise_for_status()
                         assert await preview.content.readline() == b"--frame\r\n"
                         assert await viewer.content.readline() == b"--frame\r\n"
+                        await check_ios_microphone(camera, camera_entity, auth, hass)
                         await coordinator.async_set_flash(True)
                         assert camera.flash
 

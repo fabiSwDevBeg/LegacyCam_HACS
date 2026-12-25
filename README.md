@@ -44,6 +44,10 @@ The package includes Linux amd64 and arm64 readers for H.264 cameras with Tuya p
 
 When changing the reader, run `bash tuya-video/build.sh` with Go 1.26.2 or newer and commit the updated files in `custom_components/legacycam/bin/`. The reader receives credentials over a private pipe and delivers video and audio to Home Assistant over local pipes.
 
+## Live audio from iOS
+
+From LegacyCam iOS 1.4.0, enable **Microphone** on the phone or iPad in the app or Settings, then select that LegacyCam camera in the card's optional microphone field. The device supplies audio and video on its authenticated camera connection. Home Assistant relays live video and live audio to the cards, and recording and detection use the shared video feed. The microphone can be toggled on the device while Home Assistant keeps the connection. LegacyCam records video clips, and the card plays microphone audio on demand.
+
 ## Video orientation and motion examples
 
 Set the camera's clockwise rotation under **Configure → Video**. LegacyCam rotates the live feed, snapshots and new recordings before drawing the ISO timestamp. In the LegacyCam sidebar, use **Rotation preview** on the camera to compare angles. If you are moving an existing dashboard rotation to the integration, set the card's `rotation` to `0` once the angle is saved in LegacyCam. A nonzero card rotation adds a display-only rotation.

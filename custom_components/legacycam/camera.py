@@ -60,7 +60,7 @@ class LegacyCamCamera(CoordinatorEntity, Camera):
         }
         if self.coordinator.tuya_entry:
             attributes["night_vision_entity"] = self.coordinator.stream.night_vision_entity
-            attributes["legacycam_audio"] = True
+        attributes["legacycam_audio"] = self.coordinator.stream.audio_available
         return attributes
 
     async def stream_source(self):

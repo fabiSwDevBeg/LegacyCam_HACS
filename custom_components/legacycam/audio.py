@@ -1,4 +1,4 @@
-"""Live audio from the Tuya media session, subject to camera permissions."""
+"""Live audio from the shared camera feed, subject to camera permissions."""
 
 import voluptuous as vol
 
@@ -8,7 +8,6 @@ from homeassistant.core import callback
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 
 from .const import DOMAIN
-from .tuya_video import TuyaStreamHub
 
 
 @websocket_api.websocket_command({
@@ -24,12 +23,12 @@ def async_subscribe_audio(hass, connection, msg):
         return
     entity = er.async_get(hass).async_get(entity_id)
     if entity is None or entity.domain != "camera" or entity.platform != DOMAIN:
-        connection.send_error(subscription, "not_supported", "Select a LegacyCam Tuya camera")
+        connection.send_error(subscription, "not_supported", "Select a LegacyCam camera")
         return
     runtime = hass.data[DOMAIN].get(entity.config_entry_id)
     stream = runtime["coordinator"].stream if runtime else None
-    if not isinstance(stream, TuyaStreamHub) or not stream.connected or not stream._can_stream():
-        connection.send_error(subscription, "unavailable", "Tuya camera audio is unavailable")
+    if stream is None or not stream.audio_available:
+        connection.send_error(subscription, "unavailable", "Camera audio is unavailable")
         return
     if len(stream.audio_listeners) >= 8:
         connection.send_error(subscription, "busy", "Too many audio listeners")

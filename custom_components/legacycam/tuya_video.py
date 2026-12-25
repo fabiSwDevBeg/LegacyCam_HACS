@@ -1,7 +1,6 @@
 """One-time Smart Life authorization and a local-only Tuya IPC reader."""
 
 import asyncio
-from base64 import b64encode
 import contextlib
 from io import BytesIO
 from ipaddress import IPv4Address, IPv4Network
@@ -11,19 +10,17 @@ import os
 from pathlib import Path
 import platform
 import socket
-from struct import Struct
 import time
 
 from homeassistant.helpers import entity_registry as er
 
 from .const import CONF_TUYA_ENTRY, CONF_TUYA_UID, CONF_VIDEO_PASSWORD
-from .stream import LegacyCamStreamHub
+from .stream import PCM_HEADER, LegacyCamStreamHub, valid_pcm
 
 _LOGGER = logging.getLogger(__name__)
 TUYA_DOMAIN = "tuya_local"
 _NETWORKS = tuple(IPv4Network(s) for s in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 _VERSIONS = {"3.22": "3.3", "3.42": "3.4", "3.52": "3.5"}
-_AUDIO_HEADER = Struct("!III")
 
 
 def validate_local_settings(values):
@@ -118,7 +115,6 @@ class TuyaStreamHub(LegacyCamStreamHub):
         self.entry = entry
         self.reference = entry.data[CONF_TUYA_ENTRY]
         self.registry = er.async_get(hass)
-        self.audio_listeners = set()
         super().__init__(hass, entry.title, "", show_timestamp=show_timestamp)
 
     @property
@@ -146,17 +142,17 @@ class TuyaStreamHub(LegacyCamStreamHub):
         privacy = self._control_entity("switch", "camera_privacy")
         return not privacy or self.hass.states.is_state(privacy, "off")
 
+    @property
+    def audio_available(self):
+        return self.connected and self._can_stream()
+
     async def _read_audio(self, reader):
         while True:
-            rate, channels, size = _AUDIO_HEADER.unpack(await reader.readexactly(_AUDIO_HEADER.size))
-            if not (8000 <= rate <= 48000 and channels in (1, 2)
-                    and 0 < size <= 65536 and size % (2 * channels) == 0):
+            rate, channels, size = PCM_HEADER.unpack(await reader.readexactly(PCM_HEADER.size))
+            if not valid_pcm(rate, channels, size):
                 return
             samples = await reader.readexactly(size)
-            if self.audio_listeners and self.connected and self._can_stream():
-                packet = {"rate": rate, "channels": channels, "pcm": b64encode(samples).decode("ascii")}
-                for listener in tuple(self.audio_listeners):
-                    listener(packet)
+            self._publish_audio(rate, channels, samples)
 
     async def _session(self, settings):
         program = await self.hass.async_add_executor_job(reader_path)
@@ -231,9 +227,6 @@ class TuyaStreamHub(LegacyCamStreamHub):
                     reason = str(err) if type(err) is ConnectionError else type(err).__name__
                     _LOGGER.warning("LegacyCam Tuya LAN video unavailable (%s), retrying", reason)
             finally:
-                for listener in tuple(self.audio_listeners):
-                    listener({"closed": True})
-                self.audio_listeners.clear()
                 self.health_known = True
                 self._last_frame_at = None
                 self._latest_frame = self._latest_display_frame = None

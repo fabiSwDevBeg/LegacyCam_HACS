@@ -1,11 +1,13 @@
 """One camera socket shared by live video, health and torch control."""
 
 import asyncio
+from base64 import b64encode
 import contextlib
 from datetime import datetime, timezone
 from io import BytesIO
 import json
 import logging
+from struct import Struct
 import time
 
 from .util import open_camera
@@ -13,6 +15,11 @@ from .util import open_camera
 _LOGGER = logging.getLogger(__name__)
 _FRAME_STALE_SECONDS = 8
 _MAX_PART_BYTES = 2 * 1024 * 1024
+PCM_HEADER = Struct("!III")
+
+
+def valid_pcm(rate, channels, size):
+    return 8000 <= rate <= 48000 and channels in (1, 2) and 0 < size <= 65536 and size % (2 * channels) == 0
 
 
 class LegacyCamStreamHub:
@@ -40,6 +47,7 @@ class LegacyCamStreamHub:
         self._subscribers = set()
         self._raw_subscribers = set()
         self._recording_subscribers = set()
+        self.audio_listeners = set()
         self._latest_frame = None
         self._latest_display_frame = None
         self._latest_recording_frame = None
@@ -59,6 +67,22 @@ class LegacyCamStreamHub:
     @property
     def controls_available(self):
         return self._control and self.status.get("flash_available", False)
+
+    @property
+    def audio_available(self):
+        return (self.connected and self._control and self.status.get("microphone_enabled") is True
+                and self.status.get("microphone_available") is True)
+
+    def _publish_audio(self, rate, channels, samples):
+        if self.audio_available and self.audio_listeners:
+            packet = {"rate": rate, "channels": channels, "pcm": b64encode(samples).decode("ascii")}
+            for listener in tuple(self.audio_listeners):
+                listener(packet)
+
+    def _close_audio(self):
+        for listener in tuple(self.audio_listeners):
+            listener({"closed": True})
+        self.audio_listeners.clear()
 
     def _fresh_frame(self, *, raw=False, recording=False):
         if (age := self.frame_age) is None or age >= _FRAME_STALE_SECONDS:
@@ -88,6 +112,7 @@ class LegacyCamStreamHub:
         self._subscribers.clear()
         self._raw_subscribers.clear()
         self._recording_subscribers.clear()
+        self._close_audio()
 
     def subscribe(self, *, raw=False, recording=False):
         queue = asyncio.Queue(maxsize=1)
@@ -167,6 +192,10 @@ class LegacyCamStreamHub:
                         await self._publish_frame(payload)
                     elif self._control and content_type == b"application/json":
                         self._publish_status(payload, opened_at)
+                    elif self._control and content_type == b"application/x-legacycam-pcm" and len(payload) >= PCM_HEADER.size:
+                        rate, channels, size = PCM_HEADER.unpack_from(payload)
+                        if size == len(payload) - PCM_HEADER.size and valid_pcm(rate, channels, size):
+                            self._publish_audio(rate, channels, payload[PCM_HEADER.size:])
                     last_error = None
                     retry_delay = 1
             except (OSError, ValueError, asyncio.IncompleteReadError, TimeoutError) as err:
@@ -201,6 +230,7 @@ class LegacyCamStreamHub:
         self._online = online
         self.connection_generation += 1
         if not online:
+            self._close_audio()
             self.motion_detected = False
             self._fan_out(self._subscribers, None)
             self._fan_out(self._raw_subscribers, None)
@@ -291,6 +321,8 @@ class LegacyCamStreamHub:
             if self._flash_reply is not None and not self._flash_reply.done():
                 self._flash_reply.set_result(status)
         self.status = status
+        if self.audio_listeners and not self.audio_available:
+            self._close_audio()
         if status.get("camera_running") is False or time.monotonic() - opened_at >= _FRAME_STALE_SECONDS:
             self.health_known = True
         self._set_online(self._fresh_frame(raw=True) is not None)

@@ -58,7 +58,10 @@ async def open_camera(ip, token, path, *, upgrade=False):
         raise ValueError(str(err)) from err
     reader, writer = await asyncio.open_connection(ip, DEFAULT_PORT, family=socket.AF_INET, limit=8192)
     try:
-        connection = "Connection: Upgrade\r\nUpgrade: legacycam/1" if upgrade else "Connection: close"
+        connection = (
+            "Connection: Upgrade\r\nUpgrade: legacycam/1\r\nX-LegacyCam-Audio: pcm"
+            if upgrade else "Connection: close"
+        )
         auth = f"Authorization: Bearer {token}\r\n" if token else ""
         writer.write(
             f"GET {path} HTTP/1.1\r\nHost: {ip}:{DEFAULT_PORT}\r\n{connection}\r\n{auth}\r\n".encode("ascii")

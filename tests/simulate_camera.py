@@ -5,6 +5,7 @@ import asyncio
 from contextlib import suppress
 from io import BytesIO
 import json
+import struct
 import time
 
 from PIL import Image
@@ -47,6 +48,7 @@ class SimulatedCamera:
         self.max_streams = 0
         self.frame_interval = 0.2
         self.fault = None
+        self.microphone = False
 
     def configure_video(self, *, size, quality, fps, color="red"):
         self.jpeg = jpeg_frame(color, size=size, quality=quality)
@@ -82,12 +84,15 @@ class SimulatedCamera:
             self.active.add(writer)
             self.max_streams = max(self.max_streams, len(self.active))
             writer.write(b"HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: legacycam/1\r\n\r\n")
+            audio = headers.get(b"x-legacycam-audio") == b"pcm"
             next_status_at = 0
+            last_microphone = None
             while True:
                 now = time.monotonic()
-                if now >= next_status_at:
+                if now >= next_status_at or self.microphone != last_microphone:
                     self._send_status(writer)
                     next_status_at = now + 5
+                    last_microphone = self.microphone
                 jpeg = self.jpeg
                 if self.flash and self.illuminated_jpeg:
                     jpeg = self.illuminated_jpeg
@@ -97,6 +102,9 @@ class SimulatedCamera:
                     jpeg = b"invalid-frame"
                 if self.fault != "stall":
                     writer.write(part("image/jpeg", jpeg))
+                    if audio and self.microphone:
+                        pcm = b"\x01\x00" * 160
+                        writer.write(part("application/x-legacycam-pcm", struct.pack("!III", 8000, 1, len(pcm)) + pcm))
                 await writer.drain()
                 try:
                     line = await asyncio.wait_for(reader.readline(), timeout=self.frame_interval)
@@ -121,6 +129,8 @@ class SimulatedCamera:
             "flash": self.flash,
             "flash_available": True,
             "version": "1.1.1",
+            "microphone_enabled": self.microphone,
+            "microphone_available": self.microphone,
         }
         if flash_result:
             status["flash_result"] = True
