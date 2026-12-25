@@ -19,3 +19,7 @@ go list -deps -f '{{if .Module}}{{if not .Module.Main}}{{.Module.Dir}}{{end}}{{e
       fi
     done
   done > "$target/THIRD_PARTY_LICENSES.txt"
+{
+  printf '\n%s\n' 'github.com/thekoma/aventproxy/avent-webrtc-bridge/pkg/lan (2026.12.0)'
+  cat internal/aventlan/LICENSE
+} >> "$target/THIRD_PARTY_LICENSES.txt"

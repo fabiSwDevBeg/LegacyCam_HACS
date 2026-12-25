@@ -20,20 +20,24 @@ import (
 type config struct {
 	Host, DeviceID, LocalKey, UID, Password, Version string
 	AudioFD                                          int
+	Talkback                                         bool
 }
 
 // Audio travels on a separate local pipe so it never changes the video format.
 func writeAudio(out io.Writer, frame *tuyalan.AudioFrame) error {
-	if frame.SampleRate < 8000 || frame.SampleRate > 48000 || frame.Channels < 1 ||
-		frame.Channels > 2 || len(frame.Samples) == 0 || len(frame.Samples) > 65536 ||
-		len(frame.Samples)%(2*frame.Channels) != 0 {
+	return writePCM(out, frame.SampleRate, frame.Channels, frame.Samples)
+}
+
+func writePCM(out io.Writer, rate, channels int, samples []byte) error {
+	if rate < 8000 || rate > 48000 || channels < 1 || channels > 2 ||
+		len(samples) == 0 || len(samples) > 65536 || len(samples)%(2*channels) != 0 {
 		return nil
 	}
-	packet := make([]byte, 12+len(frame.Samples))
-	binary.BigEndian.PutUint32(packet[0:], uint32(frame.SampleRate))
-	binary.BigEndian.PutUint32(packet[4:], uint32(frame.Channels))
-	binary.BigEndian.PutUint32(packet[8:], uint32(len(frame.Samples)))
-	copy(packet[12:], frame.Samples)
+	packet := make([]byte, 12+len(samples))
+	binary.BigEndian.PutUint32(packet[0:], uint32(rate))
+	binary.BigEndian.PutUint32(packet[4:], uint32(channels))
+	binary.BigEndian.PutUint32(packet[8:], uint32(len(samples)))
+	copy(packet[12:], samples)
 	_, err := out.Write(packet)
 	return err
 }
@@ -120,6 +124,9 @@ func run() int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if cfg.Talkback && cfg.AudioFD >= 3 {
+		return runDuplex(ctx, stop, cfg, versions)
+	}
 	output := annexB{out: os.Stdout}
 	var onAudio func(*tuyalan.AudioFrame)
 	if cfg.AudioFD >= 3 {

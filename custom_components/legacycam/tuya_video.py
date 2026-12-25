@@ -115,6 +115,7 @@ class TuyaStreamHub(LegacyCamStreamHub):
         self.entry = entry
         self.reference = entry.data[CONF_TUYA_ENTRY]
         self.registry = er.async_get(hass)
+        self.talk_session = None
         super().__init__(hass, entry.title, "", show_timestamp=show_timestamp)
 
     @property
@@ -146,6 +147,12 @@ class TuyaStreamHub(LegacyCamStreamHub):
     def audio_available(self):
         return self.connected and self._can_stream()
 
+    def reader_config(self, settings, fd, *, talkback=False):
+        return json.dumps({
+            **settings, "UID": self.entry.data[CONF_TUYA_UID],
+            "Password": self.entry.data[CONF_VIDEO_PASSWORD], "AudioFD": fd, "Talkback": talkback,
+        }).encode()
+
     async def _read_audio(self, reader):
         while True:
             rate, channels, size = PCM_HEADER.unpack(await reader.readexactly(PCM_HEADER.size))
@@ -174,11 +181,7 @@ class TuyaStreamHub(LegacyCamStreamHub):
             audio_reader, audio_writer = await asyncio.open_connection(sock=parent)
             audio_task = asyncio.create_task(self._read_audio(audio_reader))
             audio_task.add_done_callback(lambda _: audio_writer.close())
-            payload = {
-                **settings, "UID": self.entry.data[CONF_TUYA_UID],
-                "Password": self.entry.data[CONF_VIDEO_PASSWORD], "AudioFD": audio_fd,
-            }
-            process.stdin.write(json.dumps(payload).encode())
+            process.stdin.write(self.reader_config(settings, audio_fd))
             await process.stdin.drain()
             process.stdin.close()
             deadline = time.monotonic() + 35
@@ -227,6 +230,8 @@ class TuyaStreamHub(LegacyCamStreamHub):
                     reason = str(err) if type(err) is ConnectionError else type(err).__name__
                     _LOGGER.warning("LegacyCam Tuya LAN video unavailable (%s), retrying", reason)
             finally:
+                if self.talk_session is not None:
+                    self.talk_session.close()
                 self.health_known = True
                 self._last_frame_at = None
                 self._latest_frame = self._latest_display_frame = None

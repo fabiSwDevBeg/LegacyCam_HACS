@@ -145,7 +145,7 @@ async def check_ios_microphone(camera, camera_entity, auth, hass):
 
 
 async def check_tuya(hass, auth_headers):
-    from custom_components.legacycam import config_flow, tuya_video
+    from custom_components.legacycam import config_flow, tuya_talk, tuya_video
 
     if (Path(tuya_video.__file__).parent / "bin").is_dir():
         program = await hass.async_add_executor_job(tuya_video.reader_path)
@@ -178,7 +178,16 @@ async def check_tuya(hass, auth_headers):
         'from pathlib import Path\n'
         'with Path(__file__ + ".sessions").open("a") as log:\n'
         '    log.write("session\\n")\n'
-        'fd = json.load(sys.stdin)["AudioFD"]\n'
+        'config = json.load(sys.stdin)\n'
+        'fd = config["AudioFD"]\n'
+        'if config.get("Talkback"):\n'
+        '    with os.fdopen(fd, "rb") as control:\n'
+        '        assert control.read(2) == b"\\x00\\x01"\n'
+        '        os.write(fd, struct.pack("!III", 0, 1, 0))\n'
+        '        size = struct.unpack("!H", control.read(2))[0]\n'
+        '        Path(__file__ + ".voice").write_bytes(control.read(size))\n'
+        '        assert control.read(2) == b"\\x00\\x02"\n'
+        '    sys.exit(0)\n'
         'if os.fork() == 0:\n'
         '    os.close(1)\n'
         '    packet = struct.pack("!III", 8000, 1, 320) + b"\\x01\\x00" * 160\n'
@@ -207,6 +216,7 @@ async def check_tuya(hass, auth_headers):
         patch.object(tuya_video.TuyaStreamHub, "source", source),
         patch.object(config_flow, "reader_path", return_value=helper),
         patch.object(tuya_video, "reader_path", return_value=helper),
+        patch.object(tuya_talk, "reader_path", return_value=helper),
     ):
         flow = await start_flow(hass, "tuya_local")
         configure = hass.config_entries.flow.async_configure
@@ -242,6 +252,24 @@ async def check_tuya(hass, auth_headers):
             message = await ws.receive_json(timeout=3)
             assert message["event"] == {"rate": 8000, "channels": 1, "pcm": b64encode(b"\x01\x00" * 160).decode()}
             assert len(coordinator.stream.audio_listeners) == 1
+            await ws.send_json({"id": 2, "type": "legacycam/tuya_talk/start", "entity_id": camera})
+            async def result_for(request_id):
+                async with asyncio.timeout(5):
+                    while True:
+                        event = await ws.receive_json()
+                        if event["type"] == "result" and event["id"] == request_id:
+                            return event
+            assert (await result_for(2))["success"]
+            command = {"type": "legacycam/tuya_talk/audio", "entity_id": camera}
+            pcm = b"\x01\x00" * 640
+            await ws.send_json({"id": 3, **command, "pcm": b64encode(pcm).decode()})
+            assert (await result_for(3))["success"]
+            voice = helper.with_suffix(".voice")
+            await wait_for(lambda: voice.exists() and voice.stat().st_size == len(pcm))
+            assert voice.read_bytes() == pcm
+            await ws.send_json({"id": 4, "type": "unsubscribe_events", "subscription": 2})
+            assert (await result_for(4))["success"]
+            await wait_for(lambda: coordinator.stream.talk_session is None)
         await wait_for(lambda: not coordinator.stream.audio_listeners)
         with Image.open(BytesIO(await coordinator.stream.async_get_frame())) as image:
             assert image.getpixel((0, 0))[0] > 230
@@ -251,7 +279,7 @@ async def check_tuya(hass, auth_headers):
         viewer_two = coordinator.stream.subscribe()
         try:
             assert await viewer_one.get() and await viewer_two.get()
-            assert helper.with_suffix(".sessions").read_text().splitlines() == ["session"]
+            assert helper.with_suffix(".sessions").read_text().splitlines() == ["session", "session"]
         finally:
             coordinator.stream.unsubscribe(viewer_one)
             coordinator.stream.unsubscribe(viewer_two)

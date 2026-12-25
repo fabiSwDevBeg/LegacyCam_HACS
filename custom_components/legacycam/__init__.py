@@ -9,6 +9,7 @@ from .audio import async_subscribe_audio
 from .const import DOMAIN
 from .coordinator import LegacyCamCoordinator
 from .panel import async_setup_panel
+from .tuya_talk import async_talk_audio, async_talk_start
 from .util import configured_ip, configured_token
 
 PLATFORMS = [Platform.CAMERA, Platform.SWITCH, Platform.SENSOR, Platform.BINARY_SENSOR]
@@ -17,6 +18,8 @@ PLATFORMS = [Platform.CAMERA, Platform.SWITCH, Platform.SENSOR, Platform.BINARY_
 async def async_setup(hass, config):
     hass.data.setdefault(DOMAIN, {})
     websocket_api.async_register_command(hass, async_subscribe_audio)
+    websocket_api.async_register_command(hass, async_talk_start)
+    websocket_api.async_register_command(hass, async_talk_audio)
     await async_setup_panel(hass)
     return True
 

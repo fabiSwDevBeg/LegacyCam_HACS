@@ -2,10 +2,40 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"io"
 	"testing"
 
 	tuyalan "github.com/luukvisser/tuya-lan"
 )
+
+type fakeTalk struct {
+	audio  []byte
+	closed bool
+}
+
+func (t *fakeTalk) Write(pcm []byte) { t.audio = append(t.audio, pcm...) }
+func (t *fakeTalk) Close() error {
+	t.closed = true
+	return nil
+}
+
+func TestTalkRelay(t *testing.T) {
+	commands := bytes.NewReader([]byte{0, 1, 0, 4, 1, 0, 2, 0, 0, 2})
+	var replies bytes.Buffer
+	pipe := struct {
+		io.Reader
+		io.Writer
+	}{commands, &replies}
+	speaker := &fakeTalk{}
+	relayTalk(context.Background(), pipe, func(context.Context) (cameraTalk, error) { return speaker, nil })
+	if !speaker.closed || !bytes.Equal(speaker.audio, []byte{1, 0, 2, 0}) {
+		t.Fatalf("got audio %x, closed %v", speaker.audio, speaker.closed)
+	}
+	if !bytes.Equal(replies.Bytes(), []byte{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0}) {
+		t.Fatalf("unexpected reply %x", replies.Bytes())
+	}
+}
 
 func TestAnnexB(t *testing.T) {
 	var b bytes.Buffer

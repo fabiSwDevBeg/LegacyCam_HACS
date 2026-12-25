@@ -40,7 +40,9 @@ Use **Motion Detection** to enable frame analysis on Home Assistant. Configure t
 
 To check compatibility offline, run `bash tests/check-tuya-local.sh /absolute/path/to/custom_components/tuya_local /absolute/path/to/tinytuya-1.22.0-py3-none-any.whl`. This runs the installed integration's setup flow in an isolated Home Assistant container with simulated Smart Life and camera responses.
 
-The package includes Linux amd64 and arm64 readers for H.264 cameras with Tuya protocol 3.3, 3.4 or 3.5. LegacyCam can deliver live microphone audio when the camera sends supported PCM on the same LAN session. The card starts listening on demand. Camera privacy and Home Assistant camera read permissions apply to audio. The Tuya LAN reader provides receive audio only. The optional card talk button uses a camera entity with a working Home Assistant WebRTC audio backchannel.
+The package includes Linux amd64 and arm64 readers for H.264 cameras with Tuya protocol 3.3, 3.4 or 3.5. LegacyCam can deliver live microphone audio when the camera sends supported PCM on the same LAN session. The card starts listening on demand. Camera privacy and Home Assistant camera read permissions apply to audio.
+
+The optional talk button supports experimental Tuya LAN talkback through [AventProxy's LAN transport](https://github.com/thekoma/aventproxy/releases/tag/2026.12.0). In the card editor select the LegacyCam Tuya camera under **Tuya or WebRTC speaker**. Press the microphone button and allow microphone access over HTTPS. The speaker opens a separate authenticated LAN session on demand and requires camera control permission. Compatibility depends on the camera firmware. For other sources the button uses a Home Assistant WebRTC audio backchannel when provided by the configured entity.
 
 When changing the reader, run `bash tuya-video/build.sh` with Go 1.26.2 or newer and commit the updated files in `custom_components/legacycam/bin/`. The reader receives credentials over a private pipe and delivers video and audio to Home Assistant over local pipes.
 
