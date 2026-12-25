@@ -27,6 +27,8 @@ const labels = {
     calibrationEmptyReady: "Empty scene captured. Walk into frame and start step 2.",
     calibrationPersonReady: "Person and face captured. Apply to save for this camera.",
     calibrationSaved: "Calibration applied.",
+    calibrationPair: "Pair", calibrationUsed: "saved", calibrationFree: "empty",
+    calibrationPairCount: "Pairs saved", calibrationReplace: "Replace this saved calibration pair?",
     previous: "Previous", next: "Next", play: "Play", close: "Close player",
   },
   it: {
@@ -57,6 +59,8 @@ const labels = {
     calibrationEmptyReady: "Scena vuota acquisita. Entra nell’inquadratura e avvia la seconda fase.",
     calibrationPersonReady: "Persona e viso acquisiti. Applica per salvare su questa telecamera.",
     calibrationSaved: "Calibrazione applicata.",
+    calibrationPair: "Coppia", calibrationUsed: "salvata", calibrationFree: "libera",
+    calibrationPairCount: "Coppie salvate", calibrationReplace: "Sostituire questa coppia di calibrazione?",
     previous: "Precedente", next: "Avanti", play: "Riproduci", close: "Chiudi video",
   },
 };
@@ -227,10 +231,12 @@ class LegacyCamPanel extends HTMLElement {
           <details id="calibrationPanel">
             <summary>${this.t.calibration}</summary>
             <p>${this.t.calibrationHelp}</p>
+            <p id="calibrationPairCount"></p>
             <img id="calibrationImage" alt="${this.t.preview}" hidden>
             <nav>
               <button type="button" id="calibrationEmpty" disabled>${this.t.emptyScene}</button>
               <button type="button" id="calibrationPerson" disabled>${this.t.personScene}</button>
+              <label>${this.t.calibrationPair}<select id="calibrationSlot" disabled></select></label>
               <button type="button" id="calibrationSave" disabled>${this.t.saveCalibration}</button>
               <button type="button" id="calibrationCancel" disabled>${this.t.cancelCalibration}</button>
             </nav>
@@ -574,9 +580,16 @@ class LegacyCamPanel extends HTMLElement {
       this._stopCalibrationPolling();
       return;
     }
+    const payload = {action};
+    const slot = this.$.calibrationSlot;
+    if (action === "save") {
+      payload.slot = Number(slot.value);
+      payload.replace = this._calibrationSlots?.includes(payload.slot) === true;
+      if (payload.replace && !window.confirm(this.t.calibrationReplace)) return;
+    }
     const id = ++this._calibrationRequest;
     clearTimeout(this._calibrationTimer);
-    const controls = [this.$.calibrationEmpty, this.$.calibrationPerson, this.$.calibrationSave, this.$.calibrationCancel];
+    const controls = [this.$.calibrationEmpty, this.$.calibrationPerson, this.$.calibrationSave, this.$.calibrationCancel, slot];
     if (action) controls.forEach(button => { button.disabled = true; });
     const camera = this._cameras.find(item => item.id === this.$.reviewCamera.value);
     const image = this.$.calibrationImage;
@@ -590,7 +603,7 @@ class LegacyCamPanel extends HTMLElement {
     const endpoint = "legacycam/security/" + encodeURIComponent(camera.id) + "/calibration";
     let message = "";
     try {
-      if (action) await this._hass.callApi("POST", endpoint, {action});
+      if (action) await this._hass.callApi("POST", endpoint, payload);
       if (action === "save") message = this.t.calibrationSaved;
     } catch (error) {
       message = this.t.calibrationFailed;
@@ -598,10 +611,24 @@ class LegacyCamPanel extends HTMLElement {
     try {
       const state = await this._hass.callApi("GET", endpoint);
       if (id !== this._calibrationRequest) return;
+      const selected = this._calibrationCamera === camera.id && message !== this.t.calibrationSaved
+        ? slot.value : "";
+      this._calibrationCamera = camera.id;
+      this._calibrationSlots = state.saved_slots;
+      const options = Array.from({length: state.max_slots}, (_, index) => {
+        const number = index + 1;
+        const status = state.saved_slots.includes(number) ? this.t.calibrationUsed : this.t.calibrationFree;
+        return new Option(`${number} · ${status}`, String(number));
+      });
+      slot.replaceChildren(...options);
+      const free = options.find(option => !state.saved_slots.includes(Number(option.value)));
+      slot.value = selected || free?.value || "1";
+      this.$.calibrationPairCount.textContent = `${this.t.calibrationPairCount} ${state.saved_slots.length}/${state.max_slots}`;
       this.$.calibrationEmpty.disabled = !state.available || state.remaining > 0;
       this.$.calibrationPerson.disabled = !state.available || state.remaining > 0 ||
         !(state.phase === "person" || state.phase === "empty" && state.ready);
       this.$.calibrationSave.disabled = !state.available || state.phase !== "person" || !state.ready;
+      slot.disabled = this.$.calibrationSave.disabled;
       this.$.calibrationCancel.disabled = !state.phase;
       if (state.remaining) {
         message = `${state.phase === "empty" ? this.t.emptyScene : this.t.personScene} · ${state.remaining} s`;

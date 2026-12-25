@@ -16,7 +16,7 @@ from homeassistant.helpers import entity_registry as er
 
 from .const import DOMAIN, ROTATIONS
 from .recording import CLIP_NAME, clip_path, list_clips
-from .review import KINDS, analyze_detections, read_samples, review_page, review_summary
+from .review import KINDS, MAX_CALIBRATION_PAIRS, analyze_detections, read_samples, review_page, review_summary
 from .util import entity_key
 
 _API = "/api/legacycam"
@@ -41,7 +41,7 @@ async def async_setup_panel(hass):
         webcomponent_name="legacycam-panel",
         sidebar_title="LegacyCam",
         sidebar_icon="mdi:cctv",
-        module_url=f"{module_url}?v=1.8.7",
+        module_url=f"{module_url}?v=1.8.8",
         require_admin=True,
     )
 
@@ -51,7 +51,7 @@ async def async_setup_panel(hass):
         webcomponent_name="legacycam-security-panel",
         sidebar_title="LegacyCam Security",
         sidebar_icon="mdi:shield-search",
-        module_url=f"{module_url}?v=1.8.7",
+        module_url=f"{module_url}?v=1.8.8",
         require_admin=True,
     )
 
@@ -252,7 +252,11 @@ class CalibrationView(LegacyCamView):
         context = camera.calibration_context
         state = camera.review.calibration.status(context)
         return self.json(
-            {**state, "available": context is not None}, headers={"Cache-Control": "private, no-store"},
+            {
+                **state, "available": context is not None,
+                "saved_slots": camera.review.calibration_slots, "max_slots": MAX_CALIBRATION_PAIRS,
+            },
+            headers={"Cache-Control": "private, no-store"},
         )
 
     async def post(self, request, entry_id):
@@ -260,7 +264,8 @@ class CalibrationView(LegacyCamView):
         camera = self.camera(entry_id)
         calibration = camera.review.calibration
         try:
-            action = (await request.json())["action"]
+            payload = await request.json()
+            action = payload["action"]
         except (ValueError, KeyError, TypeError):
             raise web.HTTPBadRequest(text="Invalid calibration action") from None
         if action == "cancel":
@@ -273,10 +278,10 @@ class CalibrationView(LegacyCamView):
             if action in ("empty", "person"):
                 return self.json(calibration.start(action, context))
             if action == "save":
-                examples = calibration.examples(context)
-                await camera.review.async_save_calibration(examples, context[1])
-                calibration.cancel()
-                return self.json({"saved": len(examples)})
+                slot, count = await camera.review.async_save_calibration(
+                    context, payload.get("slot"), replace=payload.get("replace") is True,
+                )
+                return self.json({"saved": count, "slot": slot})
         except ValueError as err:
             raise web.HTTPConflict(text=str(err)) from None
         raise web.HTTPBadRequest(text="Invalid calibration action")

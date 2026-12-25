@@ -569,10 +569,11 @@ async def check_source(hass, auth, iphone):
             from custom_components.legacycam import calibration as calibration_module
 
             calibration_url = endpoint + "/calibration"
-            async def calibrate(action):
-                async with client.post(calibration_url, json={"action": action}) as response:
-                    response.raise_for_status()
-                    return await response.json()
+            async def calibrate(action, *, status=200, **options):
+                async with client.post(calibration_url, json={"action": action, **options}) as response:
+                    assert response.status == status, await response.text()
+                    if status == 200:
+                        return await response.json()
 
             capture = coordinator.review.calibration
             with patch.object(calibration_module, "_SECONDS", 5), patch.object(calibration_module, "_MIN_FRAMES", 3):
@@ -582,7 +583,9 @@ async def check_source(hass, auth, iphone):
                 vision_response = {"faces": [[0.1, 0.1, 0.5, 0.5]], "people": [[0.5, 0.3, 0.8, 0.8]]}
                 await calibrate("person")
                 await wait_for(lambda: capture.status(coordinator.calibration_context)["ready"], timeout=8)
-                assert (await calibrate("save"))["saved"] >= 3
+                first_pair = await calibrate("save")
+                assert first_pair["saved"] >= 3
+                assert first_pair["slot"] == 1
             await persisted.async_load()
             calibrated = [item for item in persisted.examples if "rotation" in item]
             assert {(item["kind"], item["label"]) for item in calibrated} == {
@@ -590,6 +593,29 @@ async def check_source(hass, auth, iphone):
             }
             assert any(item["clip"] == original.name for item in persisted.examples)
             assert coordinator.motion_detection_enabled
+
+            # Upgrade a saved 1.8.7 calibration in place and fill the remaining slots.
+            await coordinator.review._save(tuple(
+                {key: value for key, value in item.items() if key != "calibration_slot"}
+                for item in persisted.examples
+            ))
+            await coordinator.review.async_load()
+            async with client.get(calibration_url) as response:
+                state = await response.json()
+                assert state["saved_slots"] == [1] and state["max_slots"] == 5
+            with patch.object(capture, "examples", return_value=calibrated):
+                for slot in range(2, 6):
+                    assert (await calibrate("save"))["slot"] == slot
+                await calibrate("save", status=409)
+                await calibrate("save", slot=6, status=409)
+                await calibrate("save", slot=2, status=409)
+            replaced = {**calibrated[0], "signature": b"\x7f" * 300}
+            with patch.object(capture, "examples", return_value=[replaced]):
+                assert (await calibrate("save", slot=2, replace=True))["saved"] == 1
+            await persisted.async_load()
+            assert persisted.calibration_slots == [1, 2, 3, 4, 5]
+            assert len([item for item in persisted.examples if item.get("calibration_slot") == 2]) == 1
+            assert any(item["clip"] == original.name for item in persisted.examples)
 
         options = await hass.config_entries.options.async_init(entry.entry_id)
         await configure_options(hass, options, {"detect_faces": False, "detect_people": False})

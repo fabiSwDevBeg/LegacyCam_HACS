@@ -16,6 +16,12 @@ from .calibration import Calibration
 KINDS = ("people", "faces")
 _MAX_EXAMPLES = 120
 _MAX_PER_CLIP = 24
+MAX_CALIBRATION_PAIRS = 5
+
+
+def _calibration_slot(item):
+    # Calibrations from 1.8.7 stored a single pair without a slot.
+    return item.get("calibration_slot", 1) if "rotation" in item else None
 
 
 def _distance(left, right):
@@ -152,14 +158,28 @@ class ReviewFeedback:
         calibrated = [item for item in next_examples if "rotation" in item]
         await self._save((*manual[-_MAX_EXAMPLES:], *calibrated))
 
-    async def async_save_calibration(self, examples, rotation):
+    @property
+    def calibration_slots(self):
+        return sorted({_calibration_slot(item) for item in self.examples if "rotation" in item})
+
+    async def async_save_calibration(self, context, slot=None, *, replace=False):
         async with self._lock:
-            manual = [item for item in self.examples if "rotation" not in item]
+            examples = self.calibration.examples(context)
+            used = self.calibration_slots
+            if slot is None:
+                slot = next((candidate for candidate in range(1, MAX_CALIBRATION_PAIRS + 1) if candidate not in used), None)
+            if type(slot) is not int or not 1 <= slot <= MAX_CALIBRATION_PAIRS:
+                raise ValueError("Select a calibration slot from 1 to 5")
+            if slot in used and not replace:
+                raise ValueError("Confirm replacement of the existing calibration pair")
+            retained = tuple(item for item in self.examples if _calibration_slot(item) != slot)
             calibrated = (
-                {**sample, "clip": None, "index": index, "rotation": rotation}
+                {**sample, "clip": None, "index": index, "rotation": context[1], "calibration_slot": slot}
                 for index, sample in enumerate(examples)
             )
-            await self._save((*manual, *calibrated))
+            await self._save((*retained, *calibrated))
+            self.calibration.cancel()
+            return slot, len(examples)
 
     async def _save(self, examples):
         await self._store.async_save({"examples": [_encode(item) for item in examples]})
