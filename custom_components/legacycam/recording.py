@@ -187,8 +187,8 @@ async def record_stream(
             if sent and process.returncode == 0:
                 marker = "_●" if motion else ""
                 clip = root / f"{stem}{marker}{detections.suffix}.mp4"
-                await hass.async_add_executor_job(partial.replace, clip)
                 await hass.async_add_executor_job(detections.write, clip)
+                await hass.async_add_executor_job(partial.replace, clip)
             else:
                 await hass.async_add_executor_job(partial.unlink, True)
 

@@ -58,6 +58,14 @@ Open **LegacyCam Security** from the Home Assistant sidebar as an administrator 
 
 A false label suppresses new detections with a similar appearance and position in that camera. Correct examples help group similar crops for review and keep accepted detections visible. Feedback uses local image similarity and applies only to candidates detected by the existing model. It does not learn identities or add detections missed by the model. Review crops expire with their recordings. Labeled examples persist as small image descriptors until you remove them or reset the camera’s feedback.
 
+In **Recordings**, choose **Mark a positive** next to a camera clip. Seek to the frame, select **Use current frame**, draw a box and choose **People** or **Faces**. Save the crop to add a correct example to that camera’s review history. This also works when the model missed the subject. It does not change the clip’s original counts or create live detections by itself.
+
+## Camera notifications
+
+Open **LegacyCam → Configure → Notifications**. Choose Companion App devices separately for motion, people and faces. A blank recipient list disables that event. Motion alerts start on a new motion event. People and face alerts start when that count increases. A subject remaining in view at a stable count does not repeat the alert. Set a cooldown to reduce alerts from fluctuating detection counts.
+
+These alerts use the detections already produced by the camera’s LegacyCam entry. Review labels and the recording switch do not trigger alerts on their own.
+
 ## Recordings
 
 - **Show ISO timestamp** adds a small UTC timestamp to the lower-right corner of live video, snapshots and new recordings. It is off by default and can be enabled in the camera's options.

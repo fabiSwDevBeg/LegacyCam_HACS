@@ -1,5 +1,7 @@
 """Authenticated Home Assistant panel and recording playback."""
 
+import asyncio
+from contextlib import suppress
 from datetime import timedelta
 import math
 from pathlib import Path
@@ -14,7 +16,7 @@ from homeassistant.helpers import entity_registry as er
 
 from .const import DOMAIN, ROTATIONS
 from .recording import CLIP_NAME, clip_path, list_clips
-from .review import read_samples, review_page
+from .review import KINDS, analyze_detections, read_samples, review_page
 from .util import entity_key
 
 _API = "/api/legacycam"
@@ -31,13 +33,14 @@ async def async_setup_panel(hass):
     hass.http.register_view(ClipView(hass))
     hass.http.register_view(RotationPreviewView(hass))
     hass.http.register_view(SecurityView(hass))
+    hass.http.register_view(PositiveCropView(hass))
     await async_register_panel(
         hass,
         frontend_url_path="legacycam",
         webcomponent_name="legacycam-panel",
         sidebar_title="LegacyCam",
         sidebar_icon="mdi:cctv",
-        module_url=f"{module_url}?v=1.8.0",
+        module_url=f"{module_url}?v=1.8.1",
         require_admin=True,
     )
 
@@ -47,7 +50,7 @@ async def async_setup_panel(hass):
         webcomponent_name="legacycam-security-panel",
         sidebar_title="LegacyCam Security",
         sidebar_icon="mdi:shield-search",
-        module_url=f"{module_url}?v=1.8.0",
+        module_url=f"{module_url}?v=1.8.1",
         require_admin=True,
     )
 
@@ -230,3 +233,69 @@ class SecurityView(LegacyCamView):
             raise web.HTTPNotFound()
         await camera.review.async_label(filename, index, sample, label)
         return self.json({"ok": True})
+
+
+class PositiveCropView(LegacyCamView):
+    url = f"{_API}/security/{{entry_id}}/positive"
+    name = "api:legacycam:positive_crop"
+
+    def __init__(self, hass):
+        super().__init__(hass)
+        self._encoders = asyncio.Semaphore(2)
+
+    async def post(self, request, entry_id):
+        self.require_admin(request)
+        camera = self.camera(entry_id)
+        try:
+            payload = await request.json()
+            filename, kind = payload["clip"], payload["kind"]
+            offset, box = payload["time"], payload["box"]
+            if not isinstance(filename, str) or kind not in KINDS:
+                raise ValueError
+            if type(offset) not in (int, float) or not math.isfinite(offset) or not 0 <= offset <= 3600:
+                raise ValueError
+            if not isinstance(box, list) or len(box) != 4 or any(
+                type(point) not in (int, float) or not 0 <= point <= 1 for point in box
+            ):
+                raise ValueError
+            if box[2] - box[0] < 0.02 or box[3] - box[1] < 0.02:
+                raise ValueError
+        except (ValueError, KeyError, TypeError):
+            raise web.HTTPBadRequest(text="Invalid positive crop") from None
+
+        clip = await self.hass.async_add_executor_job(clip_path, camera.recording_path, filename)
+        if clip is None:
+            raise web.HTTPNotFound()
+        try:
+            async with asyncio.timeout(12), self._encoders:
+                frame = await self._frame(clip, offset)
+            _, samples = await self.hass.async_add_executor_job(
+                analyze_detections, frame, 0, {kind: [box]}, (), True,
+            )
+            index = await camera.review.async_add_positive(self.hass, clip, samples[0])
+        except FileNotFoundError:
+            raise web.HTTPNotFound() from None
+        except TimeoutError:
+            raise web.HTTPGatewayTimeout() from None
+        except (OSError, ValueError):
+            raise web.HTTPUnprocessableEntity(text="Could not save this crop") from None
+        return self.json({"ok": True, "index": index})
+
+    async def _frame(self, clip, offset):
+        process = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
+            "-ss", str(offset), "-i", str(clip), "-frames:v", "1",
+            "-vf", "scale=640:640:force_original_aspect_ratio=decrease",
+            "-c:v", "mjpeg", "-threads", "1", "-f", "image2pipe", "pipe:1",
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+        try:
+            jpeg, _ = await process.communicate()
+        finally:
+            if process.returncode is None:
+                with suppress(ProcessLookupError):
+                    process.kill()
+                await process.wait()
+        if process.returncode or not jpeg:
+            raise ValueError("No frame at this timestamp")
+        return jpeg

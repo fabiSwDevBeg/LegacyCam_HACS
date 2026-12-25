@@ -203,6 +203,21 @@
               "record_faces": "Salva indicatore volti nelle registrazioni",
               "record_people": "Salva indicatore persone nelle registrazioni"
             }
+          },
+          "notifications": {
+            "name": "Notifiche",
+            "data": {
+              "notify_interval": "Pausa per tipo di avviso (secondi)",
+              "notify_motion_targets": "Notifica movimento",
+              "notify_people_targets": "Notifica nuove persone rilevate",
+              "notify_faces_targets": "Notifica nuovi volti rilevati"
+            },
+            "data_description": {
+              "notify_interval": "0 disattiva la pausa. Persone e volti notificano quando il conteggio aumenta.",
+              "notify_motion_targets": "Seleziona i dispositivi Companion. Lascia vuoto per disattivare questi avvisi.",
+              "notify_people_targets": "Seleziona i dispositivi Companion. Lascia vuoto per disattivare questi avvisi.",
+              "notify_faces_targets": "Seleziona i dispositivi Companion. Lascia vuoto per disattivare questi avvisi."
+            }
           }
         }
       }

@@ -90,17 +90,26 @@ class ReviewFeedback:
 
     async def async_label(self, filename, index, sample, label):
         async with self._lock:
-            next_examples = [
-                item for item in self.examples if (item["clip"], item["index"]) != (filename, index)
-            ]
-            if label is not None:
-                next_examples.append({
-                    "clip": filename, "index": index, "kind": sample["kind"], "box": sample["box"],
-                    "signature": sample["signature"], "label": label,
-                })
-            next_examples = next_examples[-_MAX_EXAMPLES:]
-            await self._store.async_save({"examples": [_encode(item) for item in next_examples]})
-            self.examples = tuple(next_examples)
+            await self._save_label(filename, index, sample, label)
+
+    async def async_add_positive(self, hass, clip, sample):
+        async with self._lock:
+            index = await hass.async_add_executor_job(_append_positive, clip, sample)
+            await self._save_label(clip.name, index, sample, "true")
+            return index
+
+    async def _save_label(self, filename, index, sample, label):
+        next_examples = [
+            item for item in self.examples if (item["clip"], item["index"]) != (filename, index)
+        ]
+        if label is not None:
+            next_examples.append({
+                "clip": filename, "index": index, "kind": sample["kind"], "box": sample["box"],
+                "signature": sample["signature"], "label": label,
+            })
+        next_examples = next_examples[-_MAX_EXAMPLES:]
+        await self._store.async_save({"examples": [_encode(item) for item in next_examples]})
+        self.examples = tuple(next_examples)
 
     async def async_clear(self):
         async with self._lock:
@@ -133,10 +142,25 @@ class ClipDetections:
     def write(self, clip):
         samples = [_encode(item) for kind in KINDS for item in self.samples[kind]]
         if samples:
-            path = review_path(clip)
-            partial = path.with_suffix(".json.part")
-            partial.write_text(json.dumps(samples, separators=(",", ":")))
-            partial.replace(path)
+            _write_samples(clip, samples)
+
+
+def _write_samples(clip, samples):
+    path = review_path(clip)
+    partial = path.with_suffix(".json.part")
+    partial.write_text(json.dumps(samples, separators=(",", ":")))
+    partial.replace(path)
+
+
+def _append_positive(clip, sample):
+    if clip.is_symlink() or not clip.is_file():
+        raise FileNotFoundError
+    existing = read_samples(clip)
+    if len(existing) >= 2 * _MAX_PER_CLIP + 16:
+        raise ValueError("Too many examples for this clip")
+    _write_samples(clip, [_encode(item) for item in (*existing, sample)])
+    return len(existing)
+
 
 
 def review_path(clip):

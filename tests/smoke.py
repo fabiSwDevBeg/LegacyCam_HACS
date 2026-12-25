@@ -224,9 +224,23 @@ async def check_source(hass, auth, iphone):
     detected = registry.async_get_entity_id("binary_sensor", "legacycam", f"legacycam_motion_{key}")
     assert not registry.async_get_entity_id("switch", "legacycam", f"legacycam_flash_{key}")
     assert registry.async_get(camera).device_id == registry.async_get(motion).device_id
+    notifications = []
+    face_only_notifications = []
+
+    async def notify_test_phone(service):
+        notifications.append(service.data["message"])
+
+    async def notify_faces_only(service):
+        face_only_notifications.append(service.data["message"])
+
+    hass.services.async_register("notify", "mobile_app_legacycam_test", notify_test_phone)
+    hass.services.async_register("notify", "mobile_app_legacycam_faces", notify_faces_only)
     options = await hass.config_entries.options.async_init(entry.entry_id)
     updated = await configure_options(hass, options, {
         "snapshot_interval": 0.25, "motion_sample_interval": 0.2, "recording_retention_hours": 1,
+        "notify_motion_targets": ["mobile_app_legacycam_test"],
+        "notify_faces_targets": ["mobile_app_legacycam_test", "mobile_app_legacycam_faces"],
+        "notify_people_targets": ["mobile_app_legacycam_test"],
     })
     assert updated["type"] is FlowResultType.CREATE_ENTRY, updated
     assert not {"ip", "access_token", "motion_flash_hold_seconds"} & entry.options.keys()
@@ -248,6 +262,7 @@ async def check_source(hass, auth, iphone):
             await asyncio.sleep(0.5)
             source.jpeg = jpeg_frame("black")
             await wait_for(lambda: hass.states.get(detected).state == "on")
+            await wait_for(lambda: any("Motion detected" in item for item in notifications))
             await wait_for(lambda: any(coordinator.recording_path.glob("*.mp4.part")))
             started = coordinator._recording_started_at
             recording_task = coordinator._recording_task
@@ -353,6 +368,10 @@ async def check_source(hass, auth, iphone):
         })
         assert result["type"] is FlowResultType.CREATE_ENTRY, result
         await wait_for(lambda: bool(coordinator.stream.detections.get("faces")))
+        await wait_for(lambda: any("People detected (1)" in item and "Faces detected (1)" in item for item in notifications))
+        assert sum("Faces detected" in item for item in notifications) == 1
+        await wait_for(lambda: len(face_only_notifications) == 1)
+        assert face_only_notifications == ["Faces detected (1)"]
         await coordinator.async_set_motion_detection_enabled(True)
         await coordinator.async_set_recording_enabled(True)
         async with aiohttp.ClientSession(base_url="http://127.0.0.1:8123", headers=auth) as client:
@@ -437,6 +456,18 @@ async def check_source(hass, auth, iphone):
             assert hass.states.get(people).state == "0"
             await submit(person, None)
             await wait_for(lambda: hass.states.get(people).state == "1")
+            payload = {"clip": original.name, "kind": "faces", "time": 0, "box": [0.1, 0.1, 0.5, 0.7]}
+            async with client.post(endpoint + "/positive", json={**payload, "box": [0, 0, 0, 0]}) as response:
+                assert response.status == 400
+            async with client.post(endpoint + "/positive", json=payload) as response:
+                assert response.status == 200, await response.text()
+                manual_index = (await response.json())["index"]
+            async with client.get(endpoint, params={"reviewed": "1"}) as response:
+                response.raise_for_status()
+                cards = (await response.json())["cards"]
+                manual = next(item for item in cards if item["clip"] == original.name and item["index"] == manual_index)
+                assert manual["kind"] == "faces" and manual["label"] == "true" and manual["image"]
+
         options = await hass.config_entries.options.async_init(entry.entry_id)
         await configure_options(hass, options, {"detect_faces": False, "detect_people": False})
         await wait_for(lambda: hass.states.get(faces).state == hass.states.get(people).state == "unavailable")
@@ -448,7 +479,7 @@ async def check_source(hass, auth, iphone):
         server.close_clients()
         await server.wait_closed()
         await detector.cleanup()
-    print("Verified one HA source, recording counts and crop review, feedback filtering and undo.")
+    print("Verified recording and manual crops, feedback filtering and per-camera notifications.")
 
 
 async def main():

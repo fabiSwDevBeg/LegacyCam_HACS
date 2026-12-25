@@ -10,6 +10,9 @@ const labels = {
     previewError: "Preview unavailable. Check that the camera is online.",
     previewHelp: "Try a clockwise angle. Save it under Video in the camera settings.",
     people: "People", faces: "Faces", review: "Review detections",
+    markPositive: "Mark a positive", useFrame: "Use current frame", saveCrop: "Save as positive",
+    cropHelp: "Pause or seek to a frame. Draw a box around the subject, or use arrow keys to move it and Shift + arrows to resize.",
+    cropSaved: "Positive example saved.", cropError: "Could not capture or save this frame.",
     confirmed: "Correct detection", rejected: "False positive", undo: "Remove feedback",
     showReviewed: "Show reviewed and similar", clearFeedback: "Reset camera feedback",
     resetPrompt: "Remove the saved examples for this camera?",
@@ -28,6 +31,9 @@ const labels = {
     previewError: "Anteprima non disponibile. Verifica che la telecamera sia online.",
     previewHelp: "Prova un angolo in senso orario. Salvalo nella sezione Video della telecamera.",
     people: "Persone", faces: "Volti", review: "Rivedi i rilevamenti",
+    markPositive: "Segna come positivo", useFrame: "Usa il fotogramma corrente", saveCrop: "Salva come positivo",
+    cropHelp: "Scegli un fotogramma e disegna un riquadro attorno al soggetto. Puoi usare le frecce per spostarlo e Maiusc + frecce per ridimensionarlo.",
+    cropSaved: "Esempio positivo salvato.", cropError: "Impossibile acquisire o salvare il fotogramma.",
     confirmed: "Rilevamento corretto", rejected: "Falso positivo", undo: "Rimuovi giudizio",
     showReviewed: "Mostra già valutati e simili", clearFeedback: "Azzera riscontri della telecamera",
     resetPrompt: "Rimuovere tutti gli esempi salvati per questa telecamera?",
@@ -128,6 +134,9 @@ class LegacyCamPanel extends HTMLElement {
         .dot.online { background: var(--success-color, #43a047); }
         #previewImage { display: block; max-width: 100%; max-height: 55vh; margin-top: 12px; }
         video { width: 100%; max-height: 65vh; margin-top: 12px; }
+        #cropCanvas { display: block; max-width: 100%; max-height: 55vh; width: auto; height: auto;
+          margin: 8px 0; touch-action: none; cursor: crosshair; }
+        #cropEditor { margin-top: 12px; }
         [hidden] { display: none; }
       </style>
       <header><ha-menu-button></ha-menu-button>${this.securityOnly ? "LegacyCam Security" : "LegacyCam"}</header>
@@ -178,8 +187,26 @@ class LegacyCamPanel extends HTMLElement {
           </nav>
         </ha-card>
         <ha-card id="player" hidden>
-          <button type="button" id="close">${this.t.close}</button>
-          <video id="video" controls playsinline preload="metadata"></video>
+          <nav>
+            <button type="button" id="close">${this.t.close}</button>
+            <button type="button" id="markPositive" hidden disabled>${this.t.markPositive}</button>
+          </nav>
+          <video id="video" controls playsinline preload="auto"></video>
+          <div id="cropEditor" hidden>
+            <p id="cropHelp">${this.t.cropHelp}</p>
+            <button type="button" id="useFrame">${this.t.useFrame}</button>
+            <canvas id="cropCanvas" tabindex="0" aria-describedby="cropHelp"></canvas>
+            <nav>
+              <label>
+                <select id="cropKind" aria-label="${this.t.markPositive}">
+                  <option value="people">${this.t.people}</option>
+                  <option value="faces">${this.t.faces}</option>
+                </select>
+              </label>
+              <button type="button" id="saveCrop" class="primary" disabled>${this.t.saveCrop}</button>
+            </nav>
+            <p id="cropStatus" role="status"></p>
+          </div>
         </ha-card>
       </main>`;
     this.$ = Object.fromEntries([...this.shadowRoot.querySelectorAll("[id]")].map((el) => [el.id, el]));
@@ -207,6 +234,28 @@ class LegacyCamPanel extends HTMLElement {
     this.$.resetReview.addEventListener("click", () => {
       if (window.confirm(this.t.resetPrompt)) this._saveReview({ reset: true });
     });
+    this.$.markPositive.addEventListener("click", () => this._captureCrop());
+    this.$.useFrame.addEventListener("click", () => this._captureCrop());
+    this.$.saveCrop.addEventListener("click", () => this._saveCrop());
+    this.$.video.addEventListener("loadeddata", () => {
+      if (!this._playing?.cropAvailable) return;
+      this.$.markPositive.disabled = false;
+      if (this._playing.openCrop) this._captureCrop();
+    });
+    this.$.cropCanvas.addEventListener("pointerdown", (event) => {
+      if (!this._cropFrame || !event.isPrimary || event.button !== 0) return;
+      this._cropAnchor = this._cropPoint(event);
+      event.currentTarget.focus();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      this._resizeCrop(event);
+    });
+    this.$.cropCanvas.addEventListener("pointermove", (event) => this._resizeCrop(event));
+    this.$.cropCanvas.addEventListener("pointerup", (event) => {
+      this._resizeCrop(event);
+      this._cropAnchor = undefined;
+    });
+    this.$.cropCanvas.addEventListener("lostpointercapture", () => { this._cropAnchor = undefined; });
+    this.$.cropCanvas.addEventListener("keydown", (event) => this._cropKey(event));
     this.$.close.addEventListener("click", () => this._closeVideo());
   }
 
@@ -353,6 +402,13 @@ class LegacyCamPanel extends HTMLElement {
         play.textContent = this.t.play;
         play.addEventListener("click", () => this._play(source, clip.name));
         row.append(title, badges, play);
+        if (source.endsWith("/camera")) {
+          const positive = document.createElement("button");
+          positive.type = "button";
+          positive.textContent = this.t.markPositive;
+          positive.addEventListener("click", () => this._play(source, clip.name, true));
+          row.append(positive);
+        }
         this.$.clips.append(row);
       }
     } catch (error) {
@@ -447,29 +503,121 @@ class LegacyCamPanel extends HTMLElement {
     }
   }
 
-  async _play(source, name) {
+  async _play(source, name, openCrop = false) {
     const id = ++this._request;
+    this._closeVideo();
+    const message = this.securityOnly ? this.$.reviewStatus : this.$.message;
     try {
       const { url } = await this._hass.callApi(
         "GET", `legacycam/recordings/${source}?clip=${encodeURIComponent(name)}`
       );
       if (id !== this._request) return;
+      const cropAvailable = !this.securityOnly && source.endsWith("/camera");
+      this._playing = { camera: source.split("/")[0], name, cropAvailable, openCrop };
       message.textContent = "";
       this.$.player.hidden = false;
+      this.$.markPositive.hidden = !cropAvailable;
+      this.$.markPositive.disabled = true;
       this.$.video.src = url;
       this.$.player.scrollIntoView({ block: "nearest" });
-      this.$.video.play().catch(() => {});
+      if (!openCrop) this.$.video.play().catch(() => {});
     } catch (error) {
       if (id === this._request) message.textContent = this.t.error;
     }
   }
 
+  _captureCrop() {
+    const video = this.$.video;
+    if (!this._playing?.cropAvailable || video.readyState < 2 || video.seeking || !video.videoWidth) return;
+    this._playing.openCrop = false;
+    video.pause();
+    const width = Math.min(640, video.videoWidth);
+    const height = Math.max(1, Math.round(width * video.videoHeight / video.videoWidth));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    canvas.getContext("2d").drawImage(video, 0, 0, width, height);
+    this._cropFrame = { canvas, time: video.currentTime };
+    this._cropBox = [0.2, 0.2, 0.8, 0.8];
+    this.$.cropCanvas.width = width;
+    this.$.cropCanvas.height = height;
+    this.$.cropStatus.textContent = "";
+    this.$.cropEditor.hidden = false;
+    this._drawCrop();
+    this.$.cropCanvas.focus();
+  }
+
+  _cropPoint(event) {
+    const rect = this.$.cropCanvas.getBoundingClientRect();
+    const limit = value => Math.max(0, Math.min(1, value));
+    return [limit((event.clientX - rect.left) / rect.width), limit((event.clientY - rect.top) / rect.height)];
+  }
+
+  _resizeCrop(event) {
+    if (!this._cropAnchor || !event.isPrimary) return;
+    const [x0, y0] = this._cropAnchor;
+    const [x1, y1] = this._cropPoint(event);
+    this._cropBox = [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)];
+    this._drawCrop();
+  }
+
+  _cropKey(event) {
+    const directions = { ArrowLeft: [-0.02, 0], ArrowRight: [0.02, 0], ArrowUp: [0, -0.02], ArrowDown: [0, 0.02] };
+    if (!this._cropBox || !directions[event.key]) return;
+    event.preventDefault();
+    let [dx, dy] = directions[event.key];
+    const [x0, y0, x1, y1] = this._cropBox;
+    if (event.shiftKey) {
+      this._cropBox = [x0, y0, Math.max(x0 + 0.03, Math.min(1, x1 + dx)), Math.max(y0 + 0.03, Math.min(1, y1 + dy))];
+    } else {
+      dx = Math.max(-x0, Math.min(1 - x1, dx));
+      dy = Math.max(-y0, Math.min(1 - y1, dy));
+      this._cropBox = [x0 + dx, y0 + dy, x1 + dx, y1 + dy];
+    }
+    this._drawCrop();
+  }
+
+  _drawCrop() {
+    const canvas = this.$.cropCanvas;
+    const context = canvas.getContext("2d");
+    context.drawImage(this._cropFrame.canvas, 0, 0);
+    const [x0, y0, x1, y1] = this._cropBox;
+    context.strokeStyle = "#ffda57";
+    context.lineWidth = 3;
+    context.strokeRect(x0 * canvas.width, y0 * canvas.height, (x1 - x0) * canvas.width, (y1 - y0) * canvas.height);
+    this.$.saveCrop.disabled = this._cropPending || x1 - x0 < 0.02 || y1 - y0 < 0.02;
+  }
+
+  async _saveCrop() {
+    if (!this._cropFrame || !this._playing || this.$.saveCrop.disabled) return;
+    const playing = this._playing;
+    const frame = this._cropFrame;
+    this._cropPending = true;
+    this._drawCrop();
+    try {
+      await this._hass.callApi("POST", "legacycam/security/" + encodeURIComponent(playing.camera) + "/positive", {
+        clip: playing.name, time: frame.time, kind: this.$.cropKind.value, box: this._cropBox,
+      });
+      if (this._cropFrame === frame) this.$.cropStatus.textContent = this.t.cropSaved;
+    } catch (error) {
+      if (this._cropFrame === frame) this.$.cropStatus.textContent = this.t.cropError;
+    } finally {
+      this._cropPending = false;
+      if (this._cropFrame) this._drawCrop();
+    }
+  }
+
   _closeVideo() {
     if (!this.$) return;
+    this._playing = undefined;
+    this._cropFrame = undefined;
+    this._cropAnchor = undefined;
+    this.$.cropEditor.hidden = true;
     this.$.video.removeAttribute("src");
     this.$.video.load();
     this.$.player.hidden = true;
   }
+
 }
 
 customElements.define("legacycam-panel", LegacyCamPanel);

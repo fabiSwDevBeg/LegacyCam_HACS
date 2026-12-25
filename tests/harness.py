@@ -26,9 +26,11 @@ async def start_flow(hass, mode):
 
 
 async def configure_options(hass, flow, values):
-    fields = {"connection": {}, "video": {}, "recording": {}, "motion": {}, "overlays": {}}
+    fields = {"connection": {}, "video": {}, "recording": {}, "motion": {}, "overlays": {}, "notifications": {}}
     for key, value in values.items():
-        if key.startswith(("show_", "record_")) and key != "show_timestamp":
+        if key.startswith("notify_"):
+            group = "notifications"
+        elif key.startswith(("show_", "record_")) and key != "show_timestamp":
             group = "overlays"
         elif key.startswith("recording_") or key == "resolution_scope":
             group = "recording"

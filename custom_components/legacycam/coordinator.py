@@ -56,6 +56,7 @@ from .tuya_video import TuyaStreamHub
 from .util import configured_ip, configured_token
 from .vision import detect_objects
 from .review import ReviewFeedback
+from .notifications import CameraNotifications
 
 _LOGGER = logging.getLogger(__name__)
 _FLASH_EXPOSURE_SETTLE_SECONDS = 2
@@ -66,6 +67,7 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
         self.ip = configured_ip(entry)
         self.token = configured_token(entry)
         self.entry = entry
+        self.notifications = CameraNotifications(self)
         self.tuya_entry = entry.data.get(CONF_TUYA_ENTRY)
         self.source_camera = entry.data.get(CONF_SOURCE_CAMERA) or self.tuya_entry
         show_timestamp = entry.options.get(CONF_SHOW_TIMESTAMP, False)
@@ -384,7 +386,9 @@ class LegacyCamCoordinator(DataUpdateCoordinator):
             self.connectivity[counter] += 1
             self.connectivity["last_online"] = online
             self._connectivity_store.async_delay_save(lambda: dict(self.connectivity), 5)
-        self.async_set_updated_data(self._runtime_data())
+        data = self._runtime_data()
+        self.async_set_updated_data(data)
+        self.notifications.update(data)
 
     async def async_set_flash(self, enabled):
         try:
