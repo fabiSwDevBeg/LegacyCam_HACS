@@ -3,6 +3,7 @@
 import asyncio
 from base64 import b64decode
 import contextlib
+import logging
 from struct import pack
 import socket
 
@@ -17,6 +18,10 @@ from .const import DOMAIN
 from .stream import PCM_HEADER
 from .tuya_video import TuyaStreamHub, local_settings, reader_path
 
+_LOGGER = logging.getLogger(__name__)
+_FIRST_AUDIO_TIMEOUT = 10
+_AUDIO_IDLE_TIMEOUT = 4
+
 
 class TalkSession:
     def __init__(self, stream, connection, entity_id, subscription):
@@ -27,13 +32,16 @@ class TalkSession:
         self.closed = asyncio.Event()
         self.writer = None
         self.started = False
-        self.last_packet = 0
+        self.last_packet = None
+        self.close_reason = None
 
     def allowed(self):
         return (self.stream.audio_available and
                 self.connection.user.permissions.check_entity(self.entity_id, POLICY_CONTROL))
 
-    def close(self):
+    def close(self, reason=None):
+        if reason and not self.closed.is_set():
+            self.close_reason = reason
         self.closed.set()
         if self.writer is not None and not self.writer.is_closing():
             self.writer.write(b"\x00\x02")
@@ -50,6 +58,7 @@ class TalkSession:
 
     async def run(self):
         process = None
+        reason = "speaker_start_failed"
         try:
             hass = self.stream.hass
             program = await hass.async_add_executor_job(reader_path)
@@ -60,7 +69,7 @@ class TalkSession:
                     fd = child.fileno()
                     process = await asyncio.create_subprocess_exec(
                         str(program), stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.DEVNULL,
-                        stderr=asyncio.subprocess.DEVNULL, pass_fds=(fd,),
+                        stderr=asyncio.subprocess.PIPE, pass_fds=(fd,),
                     )
                 reader, self.writer = await asyncio.open_connection(sock=parent)
             except BaseException:
@@ -76,30 +85,49 @@ class TalkSession:
                 reply = PCM_HEADER.unpack(await reader.readexactly(PCM_HEADER.size))
             if reply != (0, 1, 0) or not self.allowed():
                 raise ConnectionError
-            self.last_packet = asyncio.get_running_loop().time()
+            clock = asyncio.get_running_loop().time
+            opened = clock()
             self.started = True
             self.connection.send_result(self.subscription)
-            while not self.closed.is_set() and self.allowed() and process.returncode is None:
-                if asyncio.get_running_loop().time() - self.last_packet > 3:
+            while not self.closed.is_set():
+                if not self.allowed():
+                    reason = "camera_unavailable"
+                    break
+                if process.returncode is not None:
+                    reason = "speaker_disconnected"
+                    break
+                if self.last_packet is None and clock() - opened > _FIRST_AUDIO_TIMEOUT:
+                    reason = "no_browser_audio"
+                    break
+                if self.last_packet is not None and clock() - self.last_packet > _AUDIO_IDLE_TIMEOUT:
+                    reason = "browser_audio_stopped"
                     break
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self.closed.wait(), 0.5)
         except (OSError, ValueError, TimeoutError, asyncio.IncompleteReadError):
             if not self.closed.is_set():
-                self.connection.send_error(self.subscription, "unavailable", "Tuya camera did not open its speaker")
+                self.connection.send_error(self.subscription, reason, "Tuya camera did not open its speaker")
         finally:
+            interrupted = not self.closed.is_set() or self.close_reason is not None
+            reason = self.close_reason or reason
             self.close()
-            if self.started:
-                self.connection.send_event(self.subscription, {"closed": True})
-            if not self.started:
-                self.connection.subscriptions.pop(self.subscription, None)
-            if process is not None and process.returncode is None:
+            if self.started and interrupted:
+                self.connection.send_event(self.subscription, {"closed": True, "reason": reason})
+            self.connection.subscriptions.pop(self.subscription, None)
+            if process is not None:
                 try:
-                    await asyncio.wait_for(process.wait(), timeout=2)
+                    _, diagnostics = await asyncio.wait_for(process.communicate(), timeout=2)
                 except TimeoutError:
                     with contextlib.suppress(ProcessLookupError):
                         process.kill()
-                    await process.wait()
+                    _, diagnostics = await process.communicate()
+                if interrupted:
+                    details = next(
+                        (line.removeprefix("LegacyCam talkback: ") for line in diagnostics.decode(errors="replace").splitlines()
+                         if line.startswith("LegacyCam talkback: ")),
+                        "",
+                    )
+                    _LOGGER.warning("LegacyCam talkback for %s ended (%s) %s", self.entity_id, reason, details)
             self.stream.talk_session = None
 
 

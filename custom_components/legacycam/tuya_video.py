@@ -231,7 +231,7 @@ class TuyaStreamHub(LegacyCamStreamHub):
                     _LOGGER.warning("LegacyCam Tuya LAN video unavailable (%s), retrying", reason)
             finally:
                 if self.talk_session is not None:
-                    self.talk_session.close()
+                    self.talk_session.close("camera_unavailable")
                 self.health_known = True
                 self._last_frame_at = None
                 self._latest_frame = self._latest_display_frame = None
