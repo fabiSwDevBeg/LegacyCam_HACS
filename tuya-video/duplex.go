@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
+	"time"
 
 	lan "github.com/fabiSwDevBeg/LegacyCam_HACS/tuya-video/internal/aventlan"
 	tuyalan "github.com/luukvisser/tuya-lan"
@@ -90,6 +92,7 @@ func runDuplex(ctx context.Context, stop context.CancelFunc, cfg config, version
 			OnClosed: func(error) { stop() },
 		})
 		if err = client.Start(ctx); err != nil {
+			fmt.Fprintln(os.Stderr, "LegacyCam talkback: LAN session", sessionFailure(err))
 			_ = client.Close()
 			continue
 		}
@@ -97,7 +100,15 @@ func runDuplex(ctx context.Context, stop context.CancelFunc, cfg config, version
 		go func() {
 			defer stop()
 			relayTalk(ctx, conn, func(ctx context.Context) (cameraTalk, error) {
-				return client.StartTalk(ctx)
+				if err := waitTalkReady(ctx, client.TalkReady); err != nil {
+					fmt.Fprintln(os.Stderr, "LegacyCam talkback: speaker readiness", speakerFailure(err))
+					return nil, err
+				}
+				talk, err := client.StartTalk(ctx)
+				if err != nil {
+					fmt.Fprintln(os.Stderr, "LegacyCam talkback: speaker open", speakerFailure(err))
+				}
+				return talk, err
 			})
 		}()
 		<-ctx.Done()
@@ -107,4 +118,46 @@ func runDuplex(ctx context.Context, stop context.CancelFunc, cfg config, version
 		return 3
 	}
 	return 4
+}
+
+func waitTalkReady(ctx context.Context, check func() error) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(75 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		err := check()
+		if !errors.Is(err, lan.ErrTalkNotReady) || errors.Is(err, net.ErrClosed) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-ticker.C:
+		}
+	}
+}
+
+func sessionFailure(err error) string {
+	for _, stage := range []error{lan.ErrWrongKey, lan.ErrNegotiation, lan.ErrRefused, lan.ErrNoAnswer,
+		lan.ErrBadAnswer, lan.ErrNoCandidate, lan.ErrICE, lan.ErrLogin, context.DeadlineExceeded} {
+		if errors.Is(err, stage) {
+			return stage.Error()
+		}
+	}
+	return "connection failed"
+}
+
+func speakerFailure(err error) string {
+	var refused *lan.TalkRefusedError
+	if errors.As(err, &refused) {
+		return fmt.Sprintf("camera refused (result %d)", refused.Result)
+	}
+	for _, stage := range []error{lan.ErrTalkNotReady, lan.ErrTalkNoReply, lan.ErrTalkUnsupported,
+		lan.ErrTalkBusy, net.ErrClosed} {
+		if errors.Is(err, stage) {
+			return stage.Error()
+		}
+	}
+	return "unsupported audio format or transport error"
 }

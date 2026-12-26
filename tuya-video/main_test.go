@@ -3,11 +3,31 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"testing"
 
+	lan "github.com/fabiSwDevBeg/LegacyCam_HACS/tuya-video/internal/aventlan"
 	tuyalan "github.com/luukvisser/tuya-lan"
 )
+
+func TestTalkReadiness(t *testing.T) {
+	checks := 0
+	err := waitTalkReady(context.Background(), func() error {
+		checks++
+		if checks == 1 {
+			return lan.ErrTalkNotReady
+		}
+		return nil
+	})
+	if err != nil || checks != 2 {
+		t.Fatalf("readiness checks: %d, error: %v", checks, err)
+	}
+	err = waitTalkReady(context.Background(), func() error { return lan.ErrTalkUnsupported })
+	if !errors.Is(err, lan.ErrTalkUnsupported) {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
 
 type fakeTalk struct {
 	audio  []byte
