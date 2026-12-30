@@ -6,13 +6,17 @@ from homeassistant.const import EVENT_HOMEASSISTANT_STOP, Platform
 from homeassistant.core import HomeAssistant
 
 from .audio import async_subscribe_audio
-from .const import DOMAIN
+from .const import CONF_TUYA_ENTRY, DOMAIN
 from .coordinator import LegacyCamCoordinator
 from .panel import async_setup_panel
 from .tuya_talk import async_talk_audio, async_talk_start
 from .util import configured_ip, configured_token
 
 PLATFORMS = [Platform.CAMERA, Platform.SWITCH, Platform.SENSOR, Platform.BINARY_SENSOR]
+
+
+def _platforms(entry):
+    return [*PLATFORMS, Platform.MEDIA_PLAYER] if CONF_TUYA_ENTRY in entry.data else PLATFORMS
 
 
 async def async_setup(hass, config):
@@ -53,7 +57,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
     entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, coordinator.async_shutdown))
     await coordinator.async_start()
     try:
-        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+        await hass.config_entries.async_forward_entry_setups(entry, _platforms(entry))
         coordinator._publish_runtime_state()
     except Exception:
         await coordinator.async_shutdown()
@@ -63,7 +67,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry):
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry):
-    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+    if not await hass.config_entries.async_unload_platforms(entry, _platforms(entry)):
         return False
 
     coordinator = hass.data[DOMAIN].pop(entry.entry_id)["coordinator"]

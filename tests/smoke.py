@@ -11,6 +11,7 @@ import tempfile
 import time
 from types import SimpleNamespace
 from unittest.mock import patch
+import wave
 
 import aiohttp
 import av
@@ -184,9 +185,10 @@ async def check_tuya(hass, auth_headers):
         '    with os.fdopen(fd, "rb") as control:\n'
         '        assert control.read(2) == b"\\x00\\x01"\n'
         '        os.write(fd, struct.pack("!III", 0, 1, 0))\n'
-        '        size = struct.unpack("!H", control.read(2))[0]\n'
-        '        Path(__file__ + ".voice").write_bytes(control.read(size))\n'
-        '        assert control.read(2) == b"\\x00\\x02"\n'
+        '        with Path(__file__ + ".voice").open("wb") as voice:\n'
+        '            while (size := struct.unpack("!H", control.read(2))[0]) != 2:\n'
+        '                voice.write(control.read(size))\n'
+        '                voice.flush()\n'
         '    sys.exit(0)\n'
         'if os.fork() == 0:\n'
         '    os.close(1)\n'
@@ -284,6 +286,34 @@ async def check_tuya(hass, auth_headers):
             coordinator.stream.unsubscribe(viewer_one)
             coordinator.stream.unsubscribe(viewer_two)
         await coordinator.async_set_recording_enabled(False)
+        player = er.async_get(hass).async_get_entity_id("media_player", "legacycam", f"legacycam_speaker_{key}")
+        assert hass.states.get(player).state == "idle"
+        media = Path(hass.config.media_dirs["local"]) / "test-announcement.wav"
+        media.parent.mkdir(exist_ok=True, parents=True)
+        with wave.open(str(media), "wb") as wav:
+            wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            wav.writeframes(b"\x00\x01" * 16000)
+        await hass.services.async_call("media_player", "play_media", {
+            "entity_id": player, "media_content_type": "music",
+            "media_content_id": f"media-source://media_source/local/{media.name}",
+        }, blocking=True)
+        assert hass.states.get(player).state == "playing"
+        await wait_for(lambda: voice.exists() and voice.stat().st_size >= 640 and voice.read_bytes()[:2] == b"\x00\x01")
+        await hass.services.async_call("media_player", "media_stop", {"entity_id": player}, blocking=True)
+        assert hass.states.get(player).state == "idle"
+        assert coordinator.stream.talk_session is None
+
+        from homeassistant.components import tts
+
+        with patch.object(tts, "async_get_media_source_audio", return_value=("wav", media.read_bytes())) as speak:
+            tts_id = "media-source://tts/test-announcement"
+            await hass.services.async_call("media_player", "play_media", {
+                "entity_id": player, "media_content_type": "music", "media_content_id": tts_id,
+            }, blocking=True)
+            speak.assert_awaited_once_with(hass, tts_id)
+            await wait_for(lambda: hass.states.get(player).state == "idle")
+        assert coordinator.stream.connected
+        assert coordinator.stream.talk_session is None
         options = await hass.config_entries.options.async_init(entry.entry_id)
         await configure_options(hass, options, {"motion_duration_hours": 3})
         assert not {"ip", "access_token", "motion_flash_hold_seconds", "snapshot_interval"} & entry.options.keys()
@@ -300,7 +330,7 @@ async def check_tuya(hass, auth_headers):
     if not (Path(hass.config.config_dir) / "custom_components/tuya_local").exists():
         missing = await start_flow(hass, "tuya_local")
         assert missing.get("reason") == "missing_tuya_local", missing
-    print("Verified Tuya configuration, single-session LAN video and audio, privacy and night vision.")
+    print("Verified Tuya configuration, LAN video and talkback, TTS and local media playback, privacy and night vision.")
 
 
 async def check_source(hass, auth, iphone):
@@ -690,7 +720,11 @@ async def main():
         hass = HomeAssistant(config)
         loader.async_setup(hass)
         hass.config.skip_pip = True
-        assert await bootstrap.async_from_config_dict({"frontend": {}, "recorder": {}, "config": {}}, hass)
+        (Path(config) / "media").mkdir()
+        assert await bootstrap.async_from_config_dict({
+            "frontend": {}, "recorder": {}, "config": {},
+            "homeassistant": {"media_dirs": {"local": str(Path(config) / "media")}},
+        }, hass)
         await hass.async_start()
         try:
             flow = await start_flow(hass, "iphone")

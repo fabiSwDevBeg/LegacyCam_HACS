@@ -1,4 +1,9 @@
 {
+  "entity": {
+    "media_player": {
+      "speaker": {"name": "Altoparlante"}
+    }
+  },
   "config": {
     "step": {
       "user": {

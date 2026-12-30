@@ -24,20 +24,21 @@ _AUDIO_IDLE_TIMEOUT = 4
 
 
 class TalkSession:
-    def __init__(self, stream, connection, entity_id, subscription):
+    def __init__(self, stream, connection, entity_id, subscription=None):
         self.stream = stream
         self.connection = connection
         self.entity_id = entity_id
         self.subscription = subscription
         self.closed = asyncio.Event()
+        self.ready = asyncio.Event()
         self.writer = None
         self.started = False
         self.last_packet = None
         self.close_reason = None
 
     def allowed(self):
-        return (self.stream.audio_available and
-                self.connection.user.permissions.check_entity(self.entity_id, POLICY_CONTROL))
+        return (self.stream.audio_available and (self.connection is None or
+                self.connection.user.permissions.check_entity(self.entity_id, POLICY_CONTROL)))
 
     def close(self, reason=None):
         if reason and not self.closed.is_set():
@@ -88,7 +89,9 @@ class TalkSession:
             clock = asyncio.get_running_loop().time
             opened = clock()
             self.started = True
-            self.connection.send_result(self.subscription)
+            self.ready.set()
+            if self.connection is not None:
+                self.connection.send_result(self.subscription)
             while not self.closed.is_set():
                 if not self.allowed():
                     reason = "camera_unavailable"
@@ -105,15 +108,17 @@ class TalkSession:
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(self.closed.wait(), 0.5)
         except (OSError, ValueError, TimeoutError, asyncio.IncompleteReadError):
-            if not self.closed.is_set():
+            if self.connection is not None and not self.closed.is_set():
                 self.connection.send_error(self.subscription, reason, "Tuya camera did not open its speaker")
         finally:
             interrupted = not self.closed.is_set() or self.close_reason is not None
             reason = self.close_reason or reason
             self.close()
-            if self.started and interrupted:
-                self.connection.send_event(self.subscription, {"closed": True, "reason": reason})
-            self.connection.subscriptions.pop(self.subscription, None)
+            self.ready.set()
+            if self.connection is not None:
+                if self.started and interrupted:
+                    self.connection.send_event(self.subscription, {"closed": True, "reason": reason})
+                self.connection.subscriptions.pop(self.subscription, None)
             if process is not None:
                 try:
                     _, diagnostics = await asyncio.wait_for(process.communicate(), timeout=2)

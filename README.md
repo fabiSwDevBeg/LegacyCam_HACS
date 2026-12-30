@@ -74,6 +74,12 @@ A false label suppresses new detections with a similar appearance and position i
 
 In **Recordings**, choose **Mark a positive** next to a camera clip. Seek to the frame, select **Use current frame**, draw a box and choose **People** or **Faces**. Save the crop to add a correct example to that camera’s review history. This also works when the model missed the subject. It does not change the clip’s original counts or create live detections by itself.
 
+## Tuya speaker as a media player
+
+LegacyCam 1.8.12 adds a **Speaker** media player to each Tuya camera device. Select it in Home Assistant's media browser to play audio from **My media**, or target it with `tts.speak` using an installed TTS engine. Use `media_player.media_stop` to stop playback. The speaker and the card's talk button share one conversation slot. Playback reports busy when another conversation is open.
+
+Audio is converted on the Home Assistant server to the camera's mono voice format. This first version supports local audio and TTS up to 60 seconds and 20 MB per input. The Tuya speaker opens a separate LAN session only during playback.
+
 ## Camera notifications
 
 Open **LegacyCam → Configure → Notifications**. Choose Companion App devices separately for motion, people and faces. A blank recipient list disables that event. Use **Enable notifications** or the **LegacyCam Notifications** switch to pause all alerts for the camera. The switch is available to automations while the camera is offline, and its setting persists through restarts. Motion alerts start on a new motion event. People and face alerts start when that count increases. A subject remaining in view at a stable count does not repeat the alert. Set a cooldown to reduce alerts from fluctuating detection counts.

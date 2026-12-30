@@ -1,4 +1,9 @@
 {
+  "entity": {
+    "media_player": {
+      "speaker": {"name": "Speaker"}
+    }
+  },
   "config": {
     "step": {
       "user": {
